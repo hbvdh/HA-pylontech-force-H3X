@@ -130,6 +130,28 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.blocks[30156][4] = 2   # backup
         self.assertEqual((await self.poll())["grid_mode"], 2)
 
+    async def test_health_values_and_masks_come_from_the_normal_poll(self):
+        main, battery = self.blocks[30100], self.blocks[30156]
+        main[41] = 4851                                  # 30141 bus 485.1 V
+        main[43] = 0x10000 - 7                           # 30143 DCI -7 mA
+        main[44] = 10                                    # 30144 GFCI 10 mA
+        main[45] = 0x10000 - 12                          # 30145 N-PE -1.2 V
+        battery[10], battery[11], battery[12] = 0x00AA, 0, 1   # 30166-30168
+        data = await self.poll()
+        self.assertAlmostEqual(data["dc_bus_voltage"], 485.1, places=3)
+        self.assertEqual(data["dc_injection_current"], -7)
+        self.assertEqual(data["leakage_current"], 10)
+        self.assertAlmostEqual(data["n_pe_voltage"], -1.2, places=3)
+        self.assertEqual(data["charge_forbidden_mask"], 0x00AA)
+        self.assertEqual(data["discharge_forbidden_mask"], 0)
+        self.assertEqual(data["forced_charge_request"], 1)
+
+    async def test_impossible_health_values_are_rejected_alone(self):
+        self.blocks[30100][41] = 60000                   # 6000 V bus
+        data = await self.poll()
+        self.assertNotIn("dc_bus_voltage", data)
+        self.assertEqual(data["battery_soc"], 50)
+
     async def test_impossible_battery_power_never_reaches_ha_data(self):
         put_int(self.blocks[30156], 6, 700_000_000)
         data = await self.poll()

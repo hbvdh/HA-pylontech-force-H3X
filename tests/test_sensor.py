@@ -46,7 +46,7 @@ def load_sensor():
     for name, values in {
         "UnitOfPower": {"WATT": "W", "KILO_WATT": "kW"},
         "UnitOfApparentPower": {"VOLT_AMPERE": "VA"},
-        "UnitOfElectricCurrent": {"AMPERE": "A"},
+        "UnitOfElectricCurrent": {"AMPERE": "A", "MILLIAMPERE": "mA"},
         "UnitOfElectricPotential": {"VOLT": "V"},
         "UnitOfEnergy": {"KILO_WATT_HOUR": "kWh"},
         "UnitOfFrequency": {"HERTZ": "Hz"},
@@ -204,6 +204,11 @@ class SensorTests(unittest.TestCase):
         # always there (normal poll): grid mode visible, isolation diagnostic
         self.assertIn("grid_mode", on)
         self.assertFalse(on["isolation_resistance"])
+        # health values from the normal poll: diagnostic, off by default
+        for key in ("dc_injection_current", "leakage_current", "n_pe_voltage",
+                    "dc_bus_voltage"):
+            self.assertFalse(on[key], key)
+            self.assertEqual(on["_desc"][key].entity_category, "diagnostic")
         # with extended battery statistics: visible ...
         for key in ("bms_charge_energy_today", "bms_discharge_energy_today",
                     "bms_terminal_temperature_max"):

@@ -51,6 +51,10 @@ ratings or protection settings. Limits live in
 | BMS daily charge/discharge energy | 0 to 200 kWh, plus growth checks |
 | BMS terminal temperature | -40 to 150 degrees C (wide on purpose: a hot terminal must stay visible) |
 | Grid mode (30160) | 0 to 2 |
+| DC bus voltage (30141) | 0 to 1,500 V |
+| DC injection and leakage current (30143, 30144) | -5,000 to 5,000 mA |
+| N-PE voltage (30145) | -400 to 400 V |
+| Charge/discharge forbidden masks, forced charge request (30166-30168) | 0 to 65,535 (raw) |
 
 The [register map](modbus-protocol.md)
 lists register types, units, scaling, signs and percentage fields. The

@@ -573,6 +573,43 @@ ISOLATION_RESISTANCE_SENSOR = SensorEntityDescription(
     entity_registry_enabled_default=False, icon="mdi:omega",
 )
 
+def _diag(key, name, **kwargs):
+    """Diagnostic sensor, disabled by default."""
+    return SensorEntityDescription(
+        key=key, name=name, entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False, **kwargs,
+    )
+
+
+# 30141/30143-30145, in the main block read every poll: no extra Modbus
+# traffic. Health values for the DC side and the earth connection.
+DIAGNOSTIC_SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
+    _diag(
+        "dc_injection_current", "DC Injection Current",
+        native_unit_of_measurement=UnitOfElectricCurrent.MILLIAMPERE,
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT, icon="mdi:current-dc",
+    ),
+    _diag(
+        "leakage_current", "Leakage Current",
+        native_unit_of_measurement=UnitOfElectricCurrent.MILLIAMPERE,
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT, icon="mdi:flash-alert-outline",
+    ),
+    _diag(
+        "n_pe_voltage", "N-PE Voltage",
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
+    ),
+    _diag(
+        "dc_bus_voltage", "DC Bus Voltage",
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=1,
+    ),
+)
+
 IDENTITY_SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
     SensorEntityDescription(
         key="pcs_software_version", name="PCS Software Version",
@@ -635,7 +672,10 @@ async def async_setup_entry(
     coordinator = hass.data[DOMAIN][entry.entry_id]
 
     # Create a PylontechSensor for each description above
-    descriptions = SENSOR_TYPES + OPTIONAL_SENSOR_TYPES + (ISOLATION_RESISTANCE_SENSOR,)
+    descriptions = (
+        SENSOR_TYPES + OPTIONAL_SENSOR_TYPES + (ISOLATION_RESISTANCE_SENSOR,)
+        + DIAGNOSTIC_SENSOR_TYPES
+    )
     # AC-coupled PV only exists when the 30600 block is read; otherwise these
     # sensors would stay empty.
     if getattr(coordinator, "ac_coupled_pv_enabled", False):
