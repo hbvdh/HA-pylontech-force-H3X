@@ -24,6 +24,10 @@ async def async_setup_entry(
     entities = [
         PylontechProblemSensor(coordinator, entry),
         PylontechEpsEnabledSensor(coordinator, entry),
+        *(
+            PylontechMaskSensor(coordinator, entry, key, name, icon)
+            for key, name, icon in MASK_SENSORS
+        ),
     ]
     if getattr(coordinator, "bms_system_enabled", False):
         entities.append(PylontechBmsAlarmSensor(coordinator, entry))
@@ -79,6 +83,44 @@ class PylontechEpsEnabledSensor(CoordinatorEntity, BinarySensorEntity):
     def is_on(self) -> bool | None:
         value = (self.coordinator.data or {}).get("eps_enable")
         return None if value is None else bool(value)
+
+
+# 30166-30168, in the battery block read every poll. The bit meanings are not
+# documented, so the sensor is on when the mask is not 0 and shows the raw
+# mask. Seen: charge mask 0x00AA with a full battery (charging not possible).
+MASK_SENSORS = (
+    ("charge_forbidden_mask", "Charge Forbidden", "mdi:battery-off-outline"),
+    ("discharge_forbidden_mask", "Discharge Forbidden", "mdi:battery-remove-outline"),
+    ("forced_charge_request", "Forced Charge Request", "mdi:battery-charging-high"),
+)
+
+
+class PylontechMaskSensor(CoordinatorEntity, BinarySensorEntity):
+    """On when a battery control mask is not 0; raw mask as attribute."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(self, coordinator, entry: ConfigEntry, key, name, icon) -> None:
+        super().__init__(coordinator)
+        self._key = key
+        self._attr_name = name
+        self._attr_icon = icon
+        self._attr_unique_id = f"{DOMAIN}_{unique_id_base(entry)}_{key}"
+        self._attr_device_info = device_info(coordinator, entry)
+
+    @property
+    def is_on(self) -> bool | None:
+        value = (self.coordinator.data or {}).get(self._key)
+        return None if value is None else bool(value)
+
+    @property
+    def extra_state_attributes(self):
+        value = (self.coordinator.data or {}).get(self._key)
+        if value is None:
+            return {}
+        return {"raw": value, "hex": f"0x{value:04X}", "bits": f"{value:016b}"}
 
 
 BMS_ALARM_KEYS = (

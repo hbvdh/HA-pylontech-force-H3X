@@ -68,7 +68,11 @@ Read every 5 seconds in one request of 92 registers (see
 | 30129 | F32 | kWh | PV energy total |
 | 30131-30136 | U16 | 0.1 V / 0.1 A | Phase R, S, T: voltage and current, alternating |
 | 30140 | U16 | 0.01 Hz | Grid frequency |
+| 30141 | U16 | 0.1 V | DC bus voltage |
 | 30142 | U16 | kΩ | Insulation resistance PV/DC to earth |
+| 30143 | S16 | mA | DC injection current |
+| 30144 | S16 | mA | Leakage current (residual current) |
+| 30145 | S16 | 0.1 V | N-PE voltage |
 | 30146 | S16 | 0.1 °C | Internal temperature |
 | 30147 | S16 | 0.1 °C | Heatsink temperature |
 | 30156 | F32 | kWh | Grid import energy (meter) |
@@ -78,6 +82,9 @@ Read every 5 seconds in one request of 92 registers (see
 | 30162 | S32 | W | Battery power (+ discharge, − charge) |
 | 30164 | U16 | 0.1 V | Battery voltage |
 | 30165 | S16 | 0.1 A | Battery current (+ discharge, − charge) |
+| 30166 | U16 | | Charge forbidden mask (bits not documented; 0 = charging allowed) |
+| 30167 | U16 | | Discharge forbidden mask (bits not documented; 0 = discharging allowed) |
+| 30168 | U16 | | Forced charge request (bits not documented) |
 | 30170 | U16 | 0.1 V | EPS (backup) voltage |
 | 30171 | U16 | 0.01 Hz | EPS frequency |
 | 30172 | S32 | W | EPS power |

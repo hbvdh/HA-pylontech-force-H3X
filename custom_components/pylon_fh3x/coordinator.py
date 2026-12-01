@@ -1292,6 +1292,12 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 data["warning_code"] = get_16bit_uint(r_inverter_main, 18)
                 # 30142 ISO: insulation resistance PV/DC to earth, kOhm (U16).
                 data["isolation_resistance"] = get_16bit_uint(r_inverter_main, 42)
+                # 30141/30143-30145, same block: DC bus voltage, DC injection
+                # and leakage current (mA, signed), N-PE voltage (0.1 V, signed).
+                data["dc_bus_voltage"] = get_16bit_uint(r_inverter_main, 41) * 0.1
+                data["dc_injection_current"] = get_16bit_int(r_inverter_main, 43)
+                data["leakage_current"] = get_16bit_int(r_inverter_main, 44)
+                data["n_pe_voltage"] = get_16bit_int(r_inverter_main, 45) * 0.1
 
             # Per-phase grid current/power (CT clamp measurements at the grid connection).
             if r_grid_phases:
@@ -1320,6 +1326,11 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 data["total_battery_charge"] = get_32bit_float(r_inverter_battery, 18)
                 data["total_battery_discharge"] = get_32bit_float(r_inverter_battery, 20)
                 data["battery_soc"] = get_16bit_uint(r_inverter_battery, 26)
+                # 30166-30168, same block. Bit meanings are not documented:
+                # published as raw masks, the binary sensors only show "not 0".
+                data["charge_forbidden_mask"] = get_16bit_uint(r_inverter_battery, 10)
+                data["discharge_forbidden_mask"] = get_16bit_uint(r_inverter_battery, 11)
+                data["forced_charge_request"] = get_16bit_uint(r_inverter_battery, 12)
 
             # Keep independent control ranges separate from telemetry blocks.
             r_active = await self.safe_read(40400, 3, 2)
