@@ -106,6 +106,7 @@ class OptionalReadTests(unittest.IsolatedAsyncioTestCase):
         self.silent = set()
         self.calls = []
         self.counts = {}
+        self.counts_log = []
         self.polls = []  # optional addresses read per poll
         self.now = 0
         self.coordinator.client.read_holding_registers.side_effect = self.response
@@ -128,12 +129,32 @@ class OptionalReadTests(unittest.IsolatedAsyncioTestCase):
     async def response(self, *, address, count, **kwargs):
         self.calls.append(address)
         self.counts[address] = count
+        self.counts_log.append(count)
         if address in self.silent:
             raise TimeoutError("no response")
         if address in self.refused:
             # Modbus exception reply (illegal data address), as pymodbus returns it.
             return SimpleNamespace(isError=lambda: True, registers=None)
+        base = coordinator_module.cell_base_address(address)
+        if base != address or base in CELL_ADDRESSES:
+            # Cell blocks can be read in parts: serve the requested slice.
+            offset = address - base
+            regs = self.blocks[base][offset:offset + count]
+            return SimpleNamespace(isError=lambda: False, registers=regs)
         return SimpleNamespace(isError=lambda: False, registers=self.blocks[address])
+
+    def cell_reads(self, base):
+        """(address, count) of every read inside one cell block."""
+        return [
+            (a, self.counts_log[i]) for i, a in enumerate(self.calls)
+            if coordinator_module.cell_base_address(a) == base and a != 0x1100
+        ]
+
+    def set_battery(self, modules, cells_per_module=32):
+        cells = modules * cells_per_module
+        self.blocks[0x1100][54], self.blocks[0x1100][55] = modules, cells
+        self.blocks[0x1500] = [3265 + (i % 7) for i in range(cells)]
+        self.blocks[0x1800] = [200 + (i % 5) for i in range(cells)]
 
     async def poll(self):
         self.now += 5
@@ -142,7 +163,9 @@ class OptionalReadTests(unittest.IsolatedAsyncioTestCase):
             data = await self.coordinator._async_update_data()
         finally:
             self.polls.append(
-                [a for a in self.calls[start:] if a in OPTIONAL_ADDRESSES]
+                [a for a in self.calls[start:]
+                 if a in OPTIONAL_ADDRESSES
+                 or coordinator_module.cell_base_address(a) in CELL_ADDRESSES]
             )
         self.coordinator.data = data
         return data
@@ -393,7 +416,8 @@ class OptionalReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(self.calls.count(0x1500), 2)
         self.assertGreaterEqual(self.calls.count(0x1800), 2)
         for reads in self.polls:
-            if any(a in CELL_ADDRESSES for a in reads):
+            if any(coordinator_module.cell_base_address(a) in CELL_ADDRESSES
+                   for a in reads):
                 self.assertEqual(len(reads), 1, reads)
 
     async def test_cell_blocks_need_the_bms_system_block(self):
@@ -423,15 +447,74 @@ class OptionalReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.coordinator._optional_failures[0x1500], 1)
         self.assertNotIn(0x1500, self.coordinator._optional_disabled)
 
-    async def test_more_cells_than_one_read_are_skipped(self):
-        self.blocks[0x1100][55] = 160
+    def test_cell_parts_follow_whole_modules(self):
+        parts = coordinator_module.cell_parts
+        self.assertEqual(parts(96, 3), [(0, 96)])
+        self.assertEqual(parts(128, 4), [(0, 96), (96, 32)])
+        self.assertEqual(parts(224, 7), [(0, 96), (96, 96), (192, 32)])
+        # unknown or uneven module count: plain 120-register parts
+        self.assertEqual(parts(128, None), [(0, 120), (120, 8)])
+        self.assertEqual(parts(130, 4), [(0, 120), (120, 10)])
+
+    async def test_four_modules_are_read_in_two_parts_and_combined(self):
+        self.set_battery(4)
+        for _ in range(8):
+            data = await self.poll()
+        self.assertEqual(self.cell_reads(0x1500)[:2], [(0x1500, 96), (0x1500 + 96, 32)])
+        self.assertEqual(data["bms_cell_voltages"],
+                         [round(r * 0.001, 3) for r in self.blocks[0x1500]])
+        self.assertEqual(len(data["bms_cell_temperatures"]), 128)
+        self.assertEqual(data["bms_cell_temperatures"][127], 20.2)
+
+    async def test_seven_modules_are_read_in_three_parts(self):
+        self.set_battery(7)
+        for _ in range(14):
+            data = await self.poll()
+        self.assertEqual(
+            self.cell_reads(0x1500)[:3],
+            [(0x1500, 96), (0x1500 + 96, 96), (0x1500 + 192, 32)],
+        )
+        self.assertEqual(len(data["bms_cell_voltages"]), 224)
+        self.assertEqual(len(data["bms_cell_temperatures"]), 224)
+        # never two cell parts (or another optional read) in one poll
+        for reads in self.polls:
+            if any(coordinator_module.cell_base_address(a) in CELL_ADDRESSES
+                   for a in reads):
+                self.assertEqual(len(reads), 1, reads)
+
+    async def test_values_wait_for_all_parts(self):
+        self.set_battery(4)
+        self.silent.add(0x1500 + 96)
+        for _ in range(8):
+            data = await self.poll()
+        self.assertIn(0x1500, self.calls)
+        self.assertNotIn("bms_cell_voltages", data)
+
+    async def test_failing_part_drops_published_cells(self):
+        self.set_battery(4)
+        for _ in range(8):
+            data = await self.poll()
+        self.assertIn("bms_cell_voltages", data)
+        self.silent.add(0x1500 + 96)
+        for _ in range(POLLS_PER_SLOW_READ * 2):
+            data = await self.poll()
+        self.assertNotIn("bms_cell_voltages", data)
+
+    async def test_too_many_cells_are_skipped(self):
+        self.blocks[0x1100][55] = 800
         with patch.object(coordinator_module._LOGGER, "warning") as warning:
             for _ in range(POLLS_PER_SLOW_READ * 2):
                 await self.poll()
-        for address in CELL_ADDRESSES:
-            self.assertNotIn(address, self.calls)
+        self.assertEqual(self.cell_reads(0x1500), [])
+        self.assertEqual(self.cell_reads(0x1800), [])
         skipped = [c for c in warning.call_args_list if "not supported" in c.args[0]]
         self.assertEqual(len(skipped), 1)
+
+    async def test_cell_parts_follow_the_battery_option(self):
+        self.coordinator.battery_details = False
+        self.assertEqual(self.coordinator._interval((0x1500 + 96, 32, 1)), 0)
+        self.coordinator.battery_details = True
+        self.assertEqual(self.coordinator._interval((0x1500 + 96, 32, 1)), 30)
 
     async def test_cell_temperatures_can_be_off_while_voltages_are_on(self):
         with patch.object(coordinator_module, "READ_BMS_CELL_TEMPERATURES", 0):
@@ -578,4 +661,8 @@ class BatteryDetailsOffTests(OptionalReadTests):
     test_cell_count_stays_known_while_0x1100_is_paused = None
     test_cell_temperatures_can_be_off_while_voltages_are_on = None
     test_implausible_cell_value_is_a_failure_not_a_value = None
-    test_more_cells_than_one_read_are_skipped = None
+    test_four_modules_are_read_in_two_parts_and_combined = None
+    test_seven_modules_are_read_in_three_parts = None
+    test_values_wait_for_all_parts = None
+    test_failing_part_drops_published_cells = None
+    test_too_many_cells_are_skipped = None

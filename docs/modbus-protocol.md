@@ -244,8 +244,12 @@ Notes:
 
 ### Cell voltages and temperatures
 
-Only when *Extended battery statistics* is on. Read every 15 minutes, each block in
-one request whose length is the cell count from 0x1137 (96 on a three-module FH3X).
+Only when *Extended battery statistics* is on. Read every 15 minutes; the length is
+the cell count from 0x1137 (96 with three modules, 128 with four, up to 224 with seven
+on the three-phase FH3X). Up to 120 registers fit in one request, so a larger battery
+is read in parts of whole modules (3 × 32 = 96 cells per part), one part per poll:
+four modules = 96 + 32, seven modules = 96 + 96 + 32. The values are published once
+all parts of a round are in; a failed part drops the published cells.
 
 | Register | Format | Scale / unit | Meaning |
 | --- | --- | --- | --- |
@@ -254,7 +258,6 @@ one request whose length is the cell count from 0x1137 (96 on a three-module FH3
 
 Cell numbering *(live)*: module 0 is the bottom module of the stack; within a
 module, cell 0 is the leftmost seen from the front. Each module has 32 cells.
-Larger batteries would need the reads split into parts; that is not supported yet.
 
 ---
 
