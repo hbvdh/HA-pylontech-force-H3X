@@ -275,38 +275,149 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.blocks[30100][31] = 65535
         put_int(self.blocks[30183], 5, 700_000_000)
         data = await self.poll()
-        for key in ("pv1_power", "ac_power_r", "load_power_r", "load_power_s"):
+        self.assertIsNone(data.get("pv1_power"))
+        # A missing phase value leaves no reliable split: no phase values.
+        for key in ("ac_power_r", "load_power_r", "load_power_s", "load_power_t"):
             self.assertIsNone(data.get(key), key)
         self.assertEqual(data["pv2_power"], 1200)
-        self.assertEqual(data["load_power_t"], 989)
+
+    def single_phase(self, ac_total, volts, amps, grid_r):
+        """Single-phase FH3X: S and T report 0 V and 0 A."""
+        put_int(self.blocks[30100], 0, ac_total)
+        self.blocks[30100][31:37] = [volts, amps, 0, 0, 0, 0]
+        put_int(self.blocks[30183], 3, grid_r)
+
+    def three_phase(self, ac_total, amps, grid=(0, 0, 0)):
+        put_int(self.blocks[30100], 0, ac_total)
+        self.blocks[30100][31:37] = [2300, amps[0], 2300, amps[1], 2300, amps[2]]
+        for offset, value in zip((3, 5, 7), grid):
+            put_int(self.blocks[30183], offset, value)
 
     async def test_phase_load_subtracts_inverter_power_when_charging_from_grid(self):
         # Seen live on 22 Nov 2026: H3X charging from the grid, AC total
         # -3458 W, grid L1 +3951 W. Load L1 was shown as 7.4 kW instead of
         # ~0.5 kW, because the unsigned AC current lost the direction.
-        put_int(self.blocks[30100], 0, -3458)
-        self.blocks[30100][31:33] = [2300, 150]   # 230.0 V, 15.0 A on R
-        put_int(self.blocks[30183], 3, 3951)
+        self.single_phase(-3458, 2300, 150, 3951)
         data = await self.poll()
-        self.assertAlmostEqual(data["ac_power_r"], -3450)
-        self.assertAlmostEqual(data["load_power_r"], 501)
-
-    async def test_phase_power_is_rounded_to_whole_watts(self):
-        # 229.7 V x 4.6 A = 1056.62 (float: 1056.6200000000001)
-        self.blocks[30100][31:33] = [2297, 46]
-        put_int(self.blocks[30183], 3, -536)
-        data = await self.poll()
-        self.assertEqual(data["ac_power_r"], 1057)
-        self.assertIsInstance(data["load_power_r"], int)
-        self.assertEqual(data["load_power_r"], 521)
+        self.assertEqual(data["ac_power_r"], -3458)
+        self.assertEqual(data["load_power_r"], 493)
 
     async def test_phase_load_adds_inverter_power_when_delivering(self):
-        put_int(self.blocks[30100], 0, 3458)
-        self.blocks[30100][31:33] = [2300, 150]
-        put_int(self.blocks[30183], 3, -1000)
+        self.single_phase(3458, 2300, 150, -1000)
         data = await self.poll()
-        self.assertAlmostEqual(data["ac_power_r"], 3450)
-        self.assertAlmostEqual(data["load_power_r"], 2450)
+        self.assertEqual(data["ac_power_r"], 3458)
+        self.assertEqual(data["load_power_r"], 2458)
+        self.assertEqual(data["phase_power_method"], "calculated")
+
+    async def test_single_phase_uses_active_power_not_voltage_times_current(self):
+        # Seen live on 1 Dec 2026: P -43 W, Q 202 var, S 207 VA (the power
+        # factor in the cloud portal showed 1.00). V x I gave about -207 W.
+        self.single_phase(-43, 2290, 9, 300)
+        data = await self.poll()
+        self.assertEqual(data["ac_power_r"], -43)
+        self.assertEqual(data["load_power_r"], 257)
+        self.assertEqual(data["ac_power_s"], 0)
+        self.assertEqual(data["ac_power_t"], 0)
+
+    async def test_three_phase_symmetric_split(self):
+        self.three_phase(2400, (43, 43, 43))
+        data = await self.poll()
+        self.assertEqual([data[f"ac_power_{p}"] for p in "rst"], [800, 800, 800])
+        self.assertEqual(data["phase_power_method"], "estimated")
+
+    async def test_three_phase_asymmetric_split_adds_up_to_the_total(self):
+        # V x I: 1495 / 989 / 506 VA, active total 2400 W (power factor < 1)
+        self.three_phase(2400, (65, 43, 22), grid=(100, -200, 50))
+        data = await self.poll()
+        split = [data[f"ac_power_{p}"] for p in "rst"]
+        self.assertEqual(split, [1200, 794, 406])
+        self.assertTrue(all(isinstance(x, int) for x in split))
+        self.assertLessEqual(abs(sum(split) - 2400), 1)
+        self.assertEqual(data["load_power_r"], 1300)
+        self.assertEqual(data["load_power_s"], 594)
+
+    async def test_three_phase_charging_split_is_negative(self):
+        self.three_phase(-3000, (43, 43, 43))
+        data = await self.poll()
+        self.assertEqual([data[f"ac_power_{p}"] for p in "rst"], [-1000] * 3)
+
+    async def test_pure_reactive_power_gives_no_active_phase_power(self):
+        self.three_phase(0, (20, 20, 20))
+        data = await self.poll()
+        self.assertEqual([data[f"ac_power_{p}"] for p in "rst"], [0, 0, 0])
+
+    async def test_no_current_but_active_power_is_not_published(self):
+        self.three_phase(2000, (0, 0, 0))
+        data = await self.poll()
+        for key in ("ac_power_r", "load_power_r", "load_power_s", "phase_power_method"):
+            self.assertIsNone(data.get(key), key)
+
+    async def test_no_current_and_no_power_gives_zero(self):
+        self.three_phase(0, (0, 0, 0))
+        data = await self.poll()
+        self.assertEqual([data[f"ac_power_{p}"] for p in "rst"], [0, 0, 0])
+
+    async def test_more_active_power_than_currents_allow_is_not_published(self):
+        # 3 x 989 VA cannot carry 5000 W active power
+        self.three_phase(5000, (43, 43, 43))
+        data = await self.poll()
+        for key in ("ac_power_r", "load_power_r", "load_power_t"):
+            self.assertIsNone(data.get(key), key)
+        self.assertEqual(data["ac_total_power"], 5000)
+
+    async def test_rounding_remainder_keeps_the_sum_exact(self):
+        self.three_phase(1000, (43, 43, 43))
+        data = await self.poll()
+        split = [data[f"ac_power_{p}"] for p in "rst"]
+        self.assertEqual(sum(split), 1000)
+        self.assertEqual(sorted(split), [333, 333, 334])
+
+    async def test_standby_power_without_current_reading_is_split_evenly(self):
+        # Below 0.05 A the current registers read 0 while a few watts flow.
+        # Within the tolerance this is published, split evenly, sum exact.
+        self.three_phase(20, (0, 0, 0))
+        data = await self.poll()
+        split = [data[f"ac_power_{p}"] for p in "rst"]
+        self.assertEqual(sum(split), 20)
+        self.assertEqual(sorted(split), [6, 7, 7])
+
+    def test_phase_count_from_model(self):
+        count = validation_module.TelemetryValidator.phase_count_from_model
+        self.assertEqual(count("FH3X5KHY1PEU"), 1)
+        self.assertEqual(count("FH3X-10K-HY-3P"), 3)
+        self.assertIsNone(count("FH3X-5K"))
+        self.assertIsNone(count(None))
+
+    async def test_three_phase_model_with_two_failed_phases_stays_estimated(self):
+        await self.poll()
+        self.coordinator.device_identity["model"] = "FH3X10KHY3PEU"
+        put_int(self.blocks[30100], 0, 1000)
+        self.blocks[30100][31:37] = [2300, 43, 0, 0, 0, 0]
+        data = await self.poll()
+        self.assertEqual(data["phase_power_method"], "estimated")
+        self.assertEqual([data[f"ac_power_{p}"] for p in "rst"], [1000, 0, 0])
+
+    async def test_single_phase_model_with_three_live_phases_is_not_published(self):
+        await self.poll()
+        self.coordinator.device_identity["model"] = "FH3X5KHY1PEU"
+        self.three_phase(1000, (43, 43, 43))
+        data = await self.poll()
+        self.assertIsNone(data.get("load_power_r"))
+        self.assertIsNone(data.get("phase_power_method"))
+
+    async def test_single_phase_model_is_calculated(self):
+        await self.poll()
+        self.coordinator.device_identity["model"] = "FH3X5KHY1PEU"
+        self.single_phase(-43, 2290, 9, 300)
+        data = await self.poll()
+        self.assertEqual(data["phase_power_method"], "calculated")
+        self.assertEqual(data["load_power_r"], 257)
+
+    async def test_small_excess_within_tolerance_is_accepted(self):
+        # 0.1 A resolution: 3000 W on 3 x 989 VA is within the tolerance
+        self.three_phase(3000, (43, 43, 43))
+        data = await self.poll()
+        self.assertEqual([data[f"ac_power_{p}"] for p in "rst"], [1000] * 3)
 
     async def test_phase_load_not_derived_without_valid_ac_total(self):
         put_int(self.blocks[30100], 0, 700_000_000)   # outside sanity range
