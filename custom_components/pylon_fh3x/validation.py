@@ -140,6 +140,8 @@ class TelemetryValidator:
     """Filter each poll without filling gaps with stale or fabricated numbers."""
 
     def __init__(self):
+        # 1 or 3 when known from the model name (set by the coordinator).
+        self.phase_count: int | None = None
         self._counters = {}
         self._pending_counters = {}
         self._invalid_keys = set()
@@ -192,7 +194,16 @@ class TelemetryValidator:
         )
 
     @staticmethod
-    def _derive_phase_power(data):
+    def phase_count_from_model(model) -> int | None:
+        """1 or 3 from the model name (FH3X5KHY1PEU -> 1), None if unknown."""
+        text = (model or "").upper().replace("-", "")
+        if "1P" in text:
+            return 1
+        if "3P" in text:
+            return 3
+        return None
+
+    def _derive_phase_power(self, data):
         """Inverter power and house load per phase (ac_power_x, load_power_x).
 
         The H3X has no active power register per phase, only the unsigned AC
@@ -201,10 +212,13 @@ class TelemetryValidator:
         power factor (seen live: P -43 W, Q 202 var, S 207 VA), so V x I was
         far too high and so was Load Power per phase. Instead:
 
-        - single-phase (one connected phase): that phase gets the active AC
-          total (30100) itself: measured, signed;
+        - single-phase: that phase gets the active AC total (30100) itself:
+          measured, signed. Taken from the model name (..1P..) when known, so
+          a three-phase unit with two failed phases is not mistaken for a
+          single-phase one; otherwise from the phase voltages;
         - three-phase: the active AC total is split in proportion to V x I per
-          phase. The phases then always add up to the total, but the split
+          phase, the rounding remainder going to the largest phase, so the
+          phases always add up to the total exactly. The split
           assumes the same power factor and direction on every phase, so it is
           an estimate. An H3X that feeds one phase while taking power from
           another cannot be reconstructed from these registers.
@@ -226,19 +240,29 @@ class TelemetryValidator:
         live = [p for p in "rst" if data[f"grid_voltage_{p}"] >= PHASE_VOLTAGE_MIN]
         if not live:
             return
+        single = self.phase_count == 1 if self.phase_count else len(live) == 1
+        if single and len(live) != 1:
+            return  # single-phase model, but not one live phase: inconsistent
         total_va = sum(va[p] for p in live)
         tolerance = total_va * PHASE_POWER_TOLERANCE + PHASE_POWER_TOLERANCE_W * len(live)
         if abs(ac_total) > total_va + tolerance:
             return  # more active power than the currents allow: inconsistent
         power = {p: 0 for p in "rst"}
-        if len(live) == 1:
+        if single:
             power[live[0]] = round(ac_total)
             method = "calculated"
         else:
             if total_va > 0:
-                for p in live:
-                    power[p] = round(ac_total * va[p] / total_va)
-            # total_va == 0 here means |ac_total| is within the tolerance.
+                weights = {p: va[p] / total_va for p in live}
+            else:
+                # No current reading on any phase (0.1 A resolution) while the
+                # total is within the tolerance (standby): split evenly.
+                weights = {p: 1 / len(live) for p in live}
+            for p in live:
+                power[p] = round(ac_total * weights[p])
+            # Rounding remainder to the largest phase: the sum equals the total.
+            largest = max(live, key=lambda p: weights[p])
+            power[largest] += round(ac_total) - sum(power[p] for p in live)
             method = "estimated"
         for p in "rst":
             data[f"ac_power_{p}"] = power[p]

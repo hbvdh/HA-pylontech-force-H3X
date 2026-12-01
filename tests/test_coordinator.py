@@ -365,6 +365,54 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(data.get(key), key)
         self.assertEqual(data["ac_total_power"], 5000)
 
+    async def test_rounding_remainder_keeps_the_sum_exact(self):
+        self.three_phase(1000, (43, 43, 43))
+        data = await self.poll()
+        split = [data[f"ac_power_{p}"] for p in "rst"]
+        self.assertEqual(sum(split), 1000)
+        self.assertEqual(sorted(split), [333, 333, 334])
+
+    async def test_standby_power_without_current_reading_is_split_evenly(self):
+        # Below 0.05 A the current registers read 0 while a few watts flow.
+        # Within the tolerance this is published, split evenly, sum exact.
+        self.three_phase(20, (0, 0, 0))
+        data = await self.poll()
+        split = [data[f"ac_power_{p}"] for p in "rst"]
+        self.assertEqual(sum(split), 20)
+        self.assertEqual(sorted(split), [6, 7, 7])
+
+    def test_phase_count_from_model(self):
+        count = validation_module.TelemetryValidator.phase_count_from_model
+        self.assertEqual(count("FH3X5KHY1PEU"), 1)
+        self.assertEqual(count("FH3X-10K-HY-3P"), 3)
+        self.assertIsNone(count("FH3X-5K"))
+        self.assertIsNone(count(None))
+
+    async def test_three_phase_model_with_two_failed_phases_stays_estimated(self):
+        await self.poll()
+        self.coordinator.device_identity["model"] = "FH3X10KHY3PEU"
+        put_int(self.blocks[30100], 0, 1000)
+        self.blocks[30100][31:37] = [2300, 43, 0, 0, 0, 0]
+        data = await self.poll()
+        self.assertEqual(data["phase_power_method"], "estimated")
+        self.assertEqual([data[f"ac_power_{p}"] for p in "rst"], [1000, 0, 0])
+
+    async def test_single_phase_model_with_three_live_phases_is_not_published(self):
+        await self.poll()
+        self.coordinator.device_identity["model"] = "FH3X5KHY1PEU"
+        self.three_phase(1000, (43, 43, 43))
+        data = await self.poll()
+        self.assertIsNone(data.get("load_power_r"))
+        self.assertIsNone(data.get("phase_power_method"))
+
+    async def test_single_phase_model_is_calculated(self):
+        await self.poll()
+        self.coordinator.device_identity["model"] = "FH3X5KHY1PEU"
+        self.single_phase(-43, 2290, 9, 300)
+        data = await self.poll()
+        self.assertEqual(data["phase_power_method"], "calculated")
+        self.assertEqual(data["load_power_r"], 257)
+
     async def test_small_excess_within_tolerance_is_accepted(self):
         # 0.1 A resolution: 3000 W on 3 x 989 VA is within the tolerance
         self.three_phase(3000, (43, 43, 43))
