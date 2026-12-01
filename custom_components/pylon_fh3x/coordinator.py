@@ -129,11 +129,44 @@ FAULT_BITS_BLOCK = (30148, 5, 2)
 SITE_LIMIT_BLOCK = (40937, 2, 2)
 MONITOR_EXT_BLOCK = (30600, 60, 2)
 BMS_SYSTEM_BLOCK = (0x1100, 79, 1)
-# Register count is the cell count reported by 0x1100 (96 on a 3-module FH3X).
+# Register count is the cell count reported by 0x1100 (96 on a 3-module FH3X,
+# 128 with 4 modules, up to 224 with 7 modules on the three-phase FH3X).
 BMS_CELL_VOLTAGES_ADDRESS = 0x1500
 BMS_CELL_TEMPERATURES_ADDRESS = 0x1800
-# One read only; larger batteries would need chunked reads (not supported yet).
+# Registers per read. Larger batteries are read in parts of whole modules
+# (3 x 32 cells = 96 per part), one part per poll, so the dongle still never
+# gets two extra BMS requests in one poll. 7 modules: 96 + 96 + 32.
 BMS_CELL_MAX_REGISTERS = 120
+# The voltage block ends where the temperature block starts (0x1800).
+BMS_CELL_SPAN = BMS_CELL_TEMPERATURES_ADDRESS - BMS_CELL_VOLTAGES_ADDRESS
+# All parts of one cell block must be read within this time to be combined;
+# normally they are one poll (5 s) apart.
+BMS_CELL_PARTS_MAX_AGE_S = 120
+
+
+def cell_base_address(address: int) -> int:
+    """Start of the cell block an address belongs to (itself otherwise)."""
+    for base in (BMS_CELL_VOLTAGES_ADDRESS, BMS_CELL_TEMPERATURES_ADDRESS):
+        if base <= address < base + BMS_CELL_SPAN:
+            return base
+    return address
+
+
+def cell_parts(count: int, modules: int | None) -> list[tuple[int, int]]:
+    """(offset, length) parts for a cell block, split on whole modules.
+
+    With a known module count that divides the cell count, a part holds as
+    many whole modules as fit in one read; otherwise plain 120-register parts.
+    """
+    per_part = BMS_CELL_MAX_REGISTERS
+    if modules and modules > 0 and count % modules == 0:
+        per_module = count // modules
+        if 0 < per_module <= BMS_CELL_MAX_REGISTERS:
+            per_part = per_module * (BMS_CELL_MAX_REGISTERS // per_module)
+    return [
+        (offset, min(per_part, count - offset))
+        for offset in range(0, count, per_part)
+    ]
 
 
 def block_interval(block) -> int:
@@ -153,7 +186,7 @@ def block_interval(block) -> int:
         BMS_SYSTEM_BLOCK[0]: "READ_BMS_SYSTEM",
         BMS_CELL_VOLTAGES_ADDRESS: "READ_BMS_CELL_VOLTAGES",
         BMS_CELL_TEMPERATURES_ADDRESS: "READ_BMS_CELL_TEMPERATURES",
-    }.get(block[0])
+    }.get(cell_base_address(block[0]))
     return max(0, int(globals()[setting])) if setting else 0
 
 
@@ -486,7 +519,11 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._optional_keys: dict[int, set] = {}  # value keys per block
         # Last cell count from 0x1100, kept while that block is paused.
         self._bms_cell_count: int | None = None
+        self._bms_module_count: int | None = None
         self._cell_count_warned = False
+        # Cell block parts read so far: {base: {offset: (time, registers)}}.
+        self._cell_parts: dict[int, dict[int, tuple[float, list]]] = {}
+        self._cell_round_open: set[int] = set()  # cell blocks half read
         # Serial number check; __init__.py fills in the stored serial number.
         self.identity_guard = IdentityGuard()
 
@@ -524,7 +561,10 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
     def _interval(self, block) -> int:
         """Read interval for a block, 0 when off (also via the battery option)."""
-        if block[0] in BATTERY_DETAIL_ADDRESSES and not self.battery_details:
+        if (
+            cell_base_address(block[0]) in BATTERY_DETAIL_ADDRESSES
+            and not self.battery_details
+        ):
             return 0
         return block_interval(block)
 
@@ -547,21 +587,45 @@ class PylontechCoordinator(DataUpdateCoordinator):
             (BMS_CELL_TEMPERATURES_ADDRESS, 0, 1)
         ) > 0
 
-    def _cell_block(self, address):
-        """(address, cell count, 1), or None when the count is not usable."""
+    def _cell_blocks(self, base):
+        """Read blocks (address, count, 1) for a cell block, in parts.
+
+        Empty when the cell count is not usable.
+        """
         count = self._bms_cell_count
         if not count:
-            return None
-        if count > BMS_CELL_MAX_REGISTERS:
+            return []
+        if count > BMS_CELL_SPAN:
             if not self._cell_count_warned:
                 self._cell_count_warned = True
                 _LOGGER.warning(
-                    "BMS reports %s cells; reading more than %s cells is not "
-                    "supported yet, cell blocks are skipped",
-                    count, BMS_CELL_MAX_REGISTERS,
+                    "BMS reports %s cells; more than %s cells is not supported, "
+                    "cell blocks are skipped",
+                    count, BMS_CELL_SPAN,
                 )
+            return []
+        return [
+            (base + offset, length, 1)
+            for offset, length in cell_parts(count, self._bms_module_count)
+        ]
+
+    def _combine_cell_parts(self, base, blocks, decode) -> dict | None:
+        """Decoded values once every part is in and recent enough, else None."""
+        parts = self._cell_parts.get(base, {})
+        offsets = [address - base for address, _, _ in blocks]
+        if any(offset not in parts for offset in offsets):
             return None
-        return (address, count, 1)
+        times = [parts[offset][0] for offset in offsets]
+        if max(times) - min(times) > BMS_CELL_PARTS_MAX_AGE_S:
+            return None
+        registers = [r for offset in offsets for r in parts[offset][1]]
+        if len(registers) != self._bms_cell_count:
+            return None
+        try:
+            return decode(registers)
+        except (IndexError, ValueError) as err:
+            _LOGGER.warning("Cell block %s: parts not usable (%s)", base, err)
+            return None
 
     @property
     def eps_current_enabled(self) -> bool:
@@ -695,6 +759,9 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._optional_disabled.clear()
         self._optional_next_read.clear()
         self._bms_cell_count = None
+        self._bms_module_count = None
+        self._cell_parts.clear()
+        self._cell_round_open.clear()
         _LOGGER.warning(
             "H3X with serial number %s accepted as the replacement at %s",
             serial, self.host,
@@ -818,6 +885,62 @@ class PylontechCoordinator(DataUpdateCoordinator):
             address, count, slave, duration, error, outcome,
         )
         return None
+
+    async def _read_cell_blocks(self) -> None:
+        """Read at most one due cell block part in this poll.
+
+        A block whose round is half done goes first, so with many parts (7
+        modules) the last part of a round is not pushed back by the next one.
+        """
+        order = [
+            (BMS_CELL_VOLTAGES_ADDRESS, decode_bms_cell_voltages),
+            (BMS_CELL_TEMPERATURES_ADDRESS, decode_bms_cell_temperatures),
+        ]
+        order.sort(key=lambda item: item[0] not in self._cell_round_open)
+        for base, decode in order:
+            blocks = self._cell_blocks(base)
+            parts = self._cell_parts.setdefault(base, {})
+            for block in blocks:
+                if self._optional_reads_this_poll:
+                    return
+                if not self._optional_due(block):
+                    continue
+                address = block[0]
+                # Each part is checked on its own (implausible value = failure).
+                regs = await self._read_optional(
+                    block, lambda r: (decode(r), {"_cell_part": list(r)})[1]
+                )
+                if not regs:
+                    # A failed part is never combined with newer parts.
+                    parts.pop(address - base, None)
+                    if block is blocks[-1]:
+                        self._cell_round_open.discard(base)
+                    continue
+                parts[address - base] = (time.monotonic(), regs["_cell_part"])
+                # Combine when the last part of a round is in.
+                if block is blocks[-1]:
+                    self._cell_round_open.discard(base)
+                    values = self._combine_cell_parts(base, blocks, decode)
+                else:
+                    self._cell_round_open.add(base)
+                    values = None
+                if values:
+                    self._slow_values.update(values)
+                    # A later failure of any part drops these values.
+                    for part_address, _, _ in blocks:
+                        self._optional_keys[part_address] = set(values)
+                else:
+                    # Keep the published values tied to this part as well.
+                    published = {
+                        key for key in self._optional_keys.get(address, ())
+                        if key != "_cell_part"
+                    }
+                    for part_address, _, _ in blocks:
+                        published |= {
+                            key for key in self._optional_keys.get(part_address, ())
+                            if key != "_cell_part"
+                        }
+                    self._optional_keys[address] = published
 
     def build_device_info(self, entry) -> dict:
         """Device registry fields, enriched with firmware data when available.
@@ -1426,23 +1549,20 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     self._slow_values.update(values)
                     count = values.get("bms_cell_count")
                     if isinstance(count, int) and count > 0:
+                        if count != self._bms_cell_count:
+                            self._cell_parts.clear()  # module added/removed
+                            self._cell_round_open.clear()
                         self._bms_cell_count = count
+                    modules = values.get("bms_module_count")
+                    if isinstance(modules, int) and modules > 0:
+                        self._bms_module_count = modules
 
                 # Individual cells: only when 0x1100 is read (cell count), and
-                # never in a poll that already made another optional read.
+                # never in a poll that already made another optional read. A
+                # large battery is read in parts, one part per poll; the values
+                # are published once all parts of a block are in.
                 if self.bms_system_enabled:
-                    for address, decode in (
-                        (BMS_CELL_VOLTAGES_ADDRESS, decode_bms_cell_voltages),
-                        (BMS_CELL_TEMPERATURES_ADDRESS, decode_bms_cell_temperatures),
-                    ):
-                        if self._optional_reads_this_poll:
-                            break
-                        block = self._cell_block(address)
-                        if block is None:
-                            continue
-                        values = await self._read_optional(block, decode)
-                        if values:
-                            self._slow_values.update(values)
+                    await self._read_cell_blocks()
 
             # Slow optional values are cached between their reads, so their
             # sensors do not flip to unknown in between. Only added when this
