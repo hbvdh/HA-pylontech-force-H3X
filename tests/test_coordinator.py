@@ -311,7 +311,7 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_single_phase_uses_active_power_not_voltage_times_current(self):
         # Seen live on 1 Dec 2026: P -43 W, Q 202 var, S 207 VA (the power
-        # factor register read 1.00). V x I gave about -207 W.
+        # factor in the cloud portal showed 1.00). V x I gave about -207 W.
         self.single_phase(-43, 2290, 9, 300)
         data = await self.poll()
         self.assertEqual(data["ac_power_r"], -43)

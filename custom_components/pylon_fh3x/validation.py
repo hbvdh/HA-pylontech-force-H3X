@@ -223,12 +223,16 @@ class TelemetryValidator:
           an estimate. An H3X that feeds one phase while taking power from
           another cannot be reconstructed from these registers.
 
-        The power factor register (30106) is deliberately not used: it reads
-        1.00 while P/S is about 0.2.
+        The power factor register (30106) is deliberately not used: the
+        Pylontech cloud portal showed power factor 1.00 while P/S was about
+        0.2 (the register itself has not been read directly yet).
 
         Nothing is derived when the AC total is missing, a phase value is
-        missing, or the values contradict each other (more active power than
-        V x I allows, or current on no phase while the total is not 0).
+        missing, or the values contradict each other: more active power than
+        V x I allows (tolerance 5 % + 30 W per phase), or a single-phase model
+        with more than one live phase. No current reading on any phase with a
+        total within the tolerance (standby below the 0.1 A resolution) is not
+        a contradiction: the total is then split evenly over the live phases.
         """
         ac_total = data.get("ac_total_power")
         keys = [(f"grid_voltage_{p}", f"ac_current_{p}") for p in "rst"]
