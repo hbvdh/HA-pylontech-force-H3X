@@ -500,6 +500,69 @@ class OptionalReadTests(unittest.IsolatedAsyncioTestCase):
             data = await self.poll()
         self.assertNotIn("bms_cell_voltages", data)
 
+    async def fresh_cells_after(self, polls):
+        """Run polls with new cell values each poll; polls since last change."""
+        previous, last_change, data = None, None, {}
+        for n in range(polls):
+            self.blocks[0x1500] = [3200 + (n % 50) + (i % 3) for i in range(128)]
+            self.blocks[0x1800] = [150 + (n % 40) for _ in range(128)]
+            data = await self.poll()
+            cells = data.get("bms_cell_voltages")
+            if cells is not None and cells != previous:
+                last_change = n
+            previous = cells
+        return data, (None if last_change is None else polls - 1 - last_change)
+
+    async def test_parts_that_drifted_apart_are_pulled_back_together(self):
+        # Seen live: each part kept its own schedule, so delays by other
+        # optional reads made their distance wander until it passed 120 s.
+        # From then on the parts were never combined again and the old cell
+        # values stayed on screen for hours. Simulate that distance directly.
+        # Live the cell interval (15 min) is far longer than the 120 s within
+        # which the parts must be read; use 10 min here as well.
+        original = self.coordinator._interval
+        def interval(block):
+            if coordinator_module.cell_base_address(block[0]) in CELL_ADDRESSES:
+                return 600 if original(block) > 0 else 0
+            return original(block)
+        self.coordinator._interval = interval
+        self.set_battery(4)
+        await self.fresh_cells_after(8)
+        self.coordinator._optional_next_read[0x1500 + 96] = self.now + 200
+        data, age = await self.fresh_cells_after(600)   # 50 min, 5 rounds
+        self.assertIsNotNone(age, "cell voltages never updated again")
+        self.assertLessEqual(age, 600 // 5 + 4)       # within one round
+
+    async def test_cells_stay_fresh_over_many_rounds(self):
+        self.set_battery(4)
+        data, age = await self.fresh_cells_after(600)
+        self.assertIsNotNone(age)
+        self.assertLessEqual(age, 2 * POLLS_PER_SLOW_READ)
+        self.assertEqual(len(data["bms_cell_temperatures"]), 128)
+
+    async def test_round_that_cannot_be_combined_drops_old_cells(self):
+        self.set_battery(4)
+        for _ in range(8):
+            data = await self.poll()
+        self.assertIn("bms_cell_voltages", data)
+        # make the parts impossible to combine: drop the first part's data
+        self.coordinator._cell_parts[0x1500].clear()
+        self.coordinator._optional_next_read[0x1500] = 10**12   # never again
+        self.coordinator._optional_next_read[0x1500 + 96] = 0
+        data = await self.poll()
+        self.assertNotIn("bms_cell_voltages", data)
+
+    async def test_old_cells_expire_when_no_round_completes(self):
+        self.set_battery(4)
+        for _ in range(8):
+            data = await self.poll()
+        self.assertIn("bms_cell_voltages", data)
+        for address in (0x1500, 0x1500 + 96):
+            self.coordinator._optional_next_read[address] = 10**12
+        for _ in range(4 * POLLS_PER_SLOW_READ + 30):
+            data = await self.poll()
+        self.assertNotIn("bms_cell_voltages", data)
+
     async def test_too_many_cells_are_skipped(self):
         self.blocks[0x1100][55] = 800
         with patch.object(coordinator_module._LOGGER, "warning") as warning:
@@ -666,3 +729,7 @@ class BatteryDetailsOffTests(OptionalReadTests):
     test_values_wait_for_all_parts = None
     test_failing_part_drops_published_cells = None
     test_too_many_cells_are_skipped = None
+    test_parts_that_drifted_apart_are_pulled_back_together = None
+    test_cells_stay_fresh_over_many_rounds = None
+    test_round_that_cannot_be_combined_drops_old_cells = None
+    test_old_cells_expire_when_no_round_completes = None
