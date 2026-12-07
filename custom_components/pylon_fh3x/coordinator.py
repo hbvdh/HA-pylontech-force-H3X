@@ -1585,6 +1585,9 @@ class PylontechCoordinator(DataUpdateCoordinator):
             for key in unconfirmed:
                 data.pop(key, None)
             # Validate before exposing values or deriving any power sensors.
+            self._validator.phase_count = TelemetryValidator.phase_count_from_model(
+                self.device_identity.get("model")
+            )
             data = self._validator.validate(data)
             if not data:
                 raise UpdateFailed("No data received out of inverter.")

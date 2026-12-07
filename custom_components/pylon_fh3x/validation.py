@@ -10,6 +10,13 @@ import time
 _LOGGER = logging.getLogger(__name__)
 
 INVERTER_POWER_LIMIT = 30_000
+# A phase counts as connected from this grid voltage (V); a single-phase FH3X
+# reports 0 V on S and T.
+PHASE_VOLTAGE_MIN = 100
+# Allowed excess of |active power| over the summed V x I per phase: 5 % plus
+# 30 W per phase (0.1 A current resolution x 230 V is 23 W).
+PHASE_POWER_TOLERANCE = 0.05
+PHASE_POWER_TOLERANCE_W = 30
 PV_POWER_LIMIT = 40_000
 # Conservative maximum for the PV Total Power sensor in this fork. Keep
 # the existing wider string-power and lifetime counter sanity limits separate.
@@ -133,6 +140,8 @@ class TelemetryValidator:
     """Filter each poll without filling gaps with stale or fabricated numbers."""
 
     def __init__(self):
+        # 1 or 3 when known from the model name (set by the coordinator).
+        self.phase_count: int | None = None
         self._counters = {}
         self._pending_counters = {}
         self._invalid_keys = set()
@@ -183,6 +192,88 @@ class TelemetryValidator:
             "Ignored Pylontech value %s=%r: counter reset was not confirmed "
             "by the next reading", key, value,
         )
+
+    @staticmethod
+    def phase_count_from_model(model) -> int | None:
+        """1 or 3 from the model name (FH3X5KHY1PEU -> 1), None if unknown."""
+        text = (model or "").upper().replace("-", "")
+        if "1P" in text:
+            return 1
+        if "3P" in text:
+            return 3
+        return None
+
+    def _derive_phase_power(self, data):
+        """Inverter power and house load per phase (ac_power_x, load_power_x).
+
+        The H3X has no active power register per phase, only the unsigned AC
+        current per phase (30132/30134/30136). Voltage x current is apparent
+        power (VA), not active power (W): at low power the H3X runs at a poor
+        power factor (seen live: P -43 W, Q 202 var, S 207 VA), so V x I was
+        far too high and so was Load Power per phase. Instead:
+
+        - single-phase: that phase gets the active AC total (30100) itself:
+          measured, signed. Taken from the model name (..1P..) when known, so
+          a three-phase unit with two failed phases is not mistaken for a
+          single-phase one; otherwise from the phase voltages;
+        - three-phase: the active AC total is split in proportion to V x I per
+          phase, the rounding remainder going to the largest phase, so the
+          phases always add up to the total exactly. The split
+          assumes the same power factor and direction on every phase, so it is
+          an estimate. An H3X that feeds one phase while taking power from
+          another cannot be reconstructed from these registers.
+
+        The power factor register (30106) is deliberately not used: the
+        Pylontech cloud portal showed power factor 1.00 while P/S was about
+        0.2 (the register itself has not been read directly yet).
+
+        Nothing is derived when the AC total is missing, a phase value is
+        missing, or the values contradict each other: more active power than
+        V x I allows (tolerance 5 % + 30 W per phase), or a single-phase model
+        with more than one live phase. No current reading on any phase with a
+        total within the tolerance (standby below the 0.1 A resolution) is not
+        a contradiction: the total is then split evenly over the live phases.
+        """
+        ac_total = data.get("ac_total_power")
+        keys = [(f"grid_voltage_{p}", f"ac_current_{p}") for p in "rst"]
+        if ac_total is None or any(v not in data or c not in data for v, c in keys):
+            return
+        va = {p: data[v] * data[c] for p, (v, c) in zip("rst", keys)}
+        if any(x > INVERTER_POWER_LIMIT for x in va.values()):
+            return
+        live = [p for p in "rst" if data[f"grid_voltage_{p}"] >= PHASE_VOLTAGE_MIN]
+        if not live:
+            return
+        single = self.phase_count == 1 if self.phase_count else len(live) == 1
+        if single and len(live) != 1:
+            return  # single-phase model, but not one live phase: inconsistent
+        total_va = sum(va[p] for p in live)
+        tolerance = total_va * PHASE_POWER_TOLERANCE + PHASE_POWER_TOLERANCE_W * len(live)
+        if abs(ac_total) > total_va + tolerance:
+            return  # more active power than the currents allow: inconsistent
+        power = {p: 0 for p in "rst"}
+        if single:
+            power[live[0]] = round(ac_total)
+            method = "calculated"
+        else:
+            if total_va > 0:
+                weights = {p: va[p] / total_va for p in live}
+            else:
+                # No current reading on any phase (0.1 A resolution) while the
+                # total is within the tolerance (standby): split evenly.
+                weights = {p: 1 / len(live) for p in live}
+            for p in live:
+                power[p] = round(ac_total * weights[p])
+            # Rounding remainder to the largest phase: the sum equals the total.
+            largest = max(live, key=lambda p: weights[p])
+            power[largest] += round(ac_total) - sum(power[p] for p in live)
+            method = "estimated"
+        for p in "rst":
+            data[f"ac_power_{p}"] = power[p]
+            grid_power = f"grid_power_{p}"
+            if grid_power in data:
+                data[f"load_power_{p}"] = power[p] + data[grid_power]
+        data["phase_power_method"] = method
 
     def validate(self, sample):
         """Return valid source values and derive power only from those values."""
@@ -247,26 +338,5 @@ class TelemetryValidator:
                 power = data[voltage] * data[current]
                 if power <= PV_POWER_LIMIT:
                     data[f"pv{n}_power"] = power
-        # ac_current_* is unsigned (U16), so voltage x current gives the size of
-        # the inverter's phase power but not its direction. Take the direction
-        # from the signed AC total: negative means the H3X takes power from the
-        # AC side (e.g. charging the battery from the grid). Without that sign
-        # the phase power was added instead of subtracted, and load per phase
-        # showed grid + inverter (e.g. 7.7 kW instead of 0.5 kW). Without a valid
-        # total the direction is unknown, so the phase values are not derived.
-        ac_total = data.get("ac_total_power")
-        for phase in "rst":
-            voltage, current = f"grid_voltage_{phase}", f"ac_current_{phase}"
-            if ac_total is not None and voltage in data and current in data:
-                power = data[voltage] * data[current]
-                if power <= INVERTER_POWER_LIMIT:
-                    if ac_total < 0:
-                        power = -power
-                    # Whole watts, like the grid power registers; avoids float
-                    # noise such as 520.439999999999 in the state.
-                    power = round(power)
-                    data[f"ac_power_{phase}"] = power
-                    grid_power = f"grid_power_{phase}"
-                    if grid_power in data:
-                        data[f"load_power_{phase}"] = power + data[grid_power]
+        self._derive_phase_power(data)
         return data

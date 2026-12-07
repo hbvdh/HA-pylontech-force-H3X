@@ -38,7 +38,7 @@ This integration pulls comprehensive data from both the Inverter and the interna
 **📡 Read-Only Sensors:**
 * **🌞 Solar (PV):** Voltage, Current, and Power for PV1, PV2, and PV3, plus Total PV Energy.
 * **⚡ Grid & AC:** Grid Import/Export, AC Total Power, Load Power, Phase Voltages (R/S/T), AC Frequency, and Total Grid Energy.
-* **📶 Per-Phase Grid & Load:** Grid Current and Grid Power per phase (R/S/T), plus derived Load Power per phase (R/S/T) — useful for spotting phase imbalance.
+* **📶 Per-Phase Grid & Load:** Grid Current and Grid Power per phase (R/S/T), plus derived Load Power per phase (R/S/T) — useful for spotting phase imbalance. Single-phase FH3X: the load uses the inverter's measured active power (`measurement_method: calculated`). Three-phase FH3X: the H3X has no active power per phase, so its active total is split over the phases in proportion to voltage × current (`measurement_method: estimated`); this assumes the same power factor and direction on every phase.
 * **🔋 Battery (Inverter perspective):** Charge/Discharge Power, Voltage, Current, SOC, and Total Charge/Discharge Energy.
 * **🧠 BMS (Internal):** Cell Voltage Max/Min, BMS Temperature, BMS SOC, State of Health (SOH), and total battery cycles.
 * **🔬 Extended battery statistics (optional, off by default):** BMS summary (which cell is highest/lowest, cell temperature min/max, module and cell count, charge/discharge limits, BMS alarm, energy charged/discharged today, terminal temperature, plus insulation resistance as diagnostic), plus all individual cell voltages and cell temperatures. Switch on under **Configure** on the integration card. The cell values are exposed as one average sensor each, with all cells in the `cells` attribute (not recorded).

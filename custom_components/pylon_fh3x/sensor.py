@@ -663,6 +663,9 @@ BMS_CELL_TEMPERATURES_SENSOR = SensorEntityDescription(
 )
 
 
+LOAD_PHASE_KEYS = ("load_power_r", "load_power_s", "load_power_t")
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -685,7 +688,8 @@ async def async_setup_entry(
     if getattr(coordinator, "bms_system_enabled", False):
         descriptions += BMS_SYSTEM_SENSOR_TYPES
     entities = [
-        PylontechSensor(coordinator, description, entry)
+        (PylontechLoadPhaseSensor if description.key in LOAD_PHASE_KEYS
+         else PylontechSensor)(coordinator, description, entry)
         for description in descriptions
     ]
     entities.append(
@@ -744,6 +748,20 @@ class PylontechSensor(CoordinatorEntity, SensorEntity):
         """Return the state of the sensor."""
         # Value from the data dictionary built in coordinator.py
         return self.coordinator.data.get(self.entity_description.key)
+
+
+class PylontechLoadPhaseSensor(PylontechSensor):
+    """Load power per phase, with how it was obtained as attribute.
+
+    calculated: single-phase; active AC power of the H3X plus grid power.
+    estimated: three-phase; the active AC total is split over the phases in
+    proportion to voltage x current (no active power register per phase).
+    """
+
+    @property
+    def extra_state_attributes(self):
+        method = (self.coordinator.data or {}).get("phase_power_method")
+        return {"measurement_method": method} if method else {}
 
 
 class PylontechFirmwareStateSensor(PylontechSensor):

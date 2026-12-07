@@ -147,3 +147,15 @@ imports are stubbed; no physical battery or running Home Assistant is required.
 Sensor platform import tests also check the separation between `UnitOfPower` and
 `UnitOfApparentPower`. VA sensors must use `UnitOfApparentPower.VOLT_AMPERE`;
 using `UnitOfPower.VOLT_AMPERE` prevents the sensor platform from loading.
+
+## Inverter and load power per phase
+
+The H3X reports the AC current per phase without a sign (30132/30134/30136) and no active power per phase. Voltage × current is apparent power (VA), which at low power can be several times the active power (seen live: P −43 W, Q 202 var, S 207 VA). The phase values are therefore derived from the signed active AC total (30100):
+
+- **Single-phase:** that phase gets the AC total itself. `measurement_method: calculated`. Single-phase is taken from the model name (`...1P...`) when known, so a three-phase unit with two failed phases is not mistaken for a single-phase one; otherwise one phase with grid voltage ≥ 100 V means single-phase.
+- **Three-phase:** the AC total is split over the live phases in proportion to voltage × current per phase; the rounding remainder goes to the largest phase, so the phases add up to the total exactly. When no phase shows current (below the 0.1 A resolution, standby) while the total is within the tolerance, the total is split evenly. `measurement_method: estimated`. An H3X feeding one phase while taking power from another cannot be reconstructed from these registers.
+
+The power factor register (30106) is not used: the Pylontech cloud portal showed power factor 1.00 while P/S was about 0.2 (the register itself has not been read directly yet).
+
+No phase values are published when the AC total or any phase voltage/current is missing, or when the values contradict each other: more active power than voltage × current allows (tolerance 5 % + 30 W per phase, for the 0.1 A resolution; this also covers no current on any phase with more than the tolerance), or a single-phase model with more than one live phase.
+
