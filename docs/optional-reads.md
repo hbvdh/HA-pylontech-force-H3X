@@ -17,7 +17,7 @@ Each block has its own interval at the top of `coordinator.py` (0 = off):
 
 The master switch `ENABLE_OPTIONAL_READS` turns all optional reads off.
 
-With more than three battery modules the cell blocks are read in parts of whole modules, one part per poll (four modules: two polls, seven modules: three polls per block). Each part follows the rules below on its own; the cell values are published once all parts of a round are in.
+With more than three battery modules the cell blocks are read in parts of whole modules, one part per poll (four modules: two polls, seven modules: three polls per block). Each part follows the rules below on its own, but the first part sets the pace: once it is read, the next part is due in the next poll, so the parts of a round stay seconds apart. The cell values are published once all parts of a round are in. They never outlive their data: a failed part, a round that cannot be combined, or values older than two intervals make the cell sensors unknown.
 
 The fault and warning codes themselves come every 5 s with the normal 30100 block; the fault bits only add which fault it is.
 

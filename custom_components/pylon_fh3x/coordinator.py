@@ -524,6 +524,9 @@ class PylontechCoordinator(DataUpdateCoordinator):
         # Cell block parts read so far: {base: {offset: (time, registers)}}.
         self._cell_parts: dict[int, dict[int, tuple[float, list]]] = {}
         self._cell_round_open: set[int] = set()  # cell blocks half read
+        self._cell_part_failed: set[int] = set()  # parts that failed last time
+        # Published cell values per block: {base: (time, keys)}.
+        self._cell_published: dict[int, tuple[float, set]] = {}
         # Serial number check; __init__.py fills in the stored serial number.
         self.identity_guard = IdentityGuard()
 
@@ -762,6 +765,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._bms_module_count = None
         self._cell_parts.clear()
         self._cell_round_open.clear()
+        self._cell_part_failed.clear()
         _LOGGER.warning(
             "H3X with serial number %s accepted as the replacement at %s",
             serial, self.host,
@@ -886,12 +890,28 @@ class PylontechCoordinator(DataUpdateCoordinator):
         )
         return None
 
+    def _drop_cell_values(self, base) -> None:
+        """Remove the published values of a cell block (sensors go unknown)."""
+        _, keys = self._cell_published.pop(base, (None, ()))
+        for key in keys:
+            self._slow_values.pop(key, None)
+
     async def _read_cell_blocks(self) -> None:
         """Read at most one due cell block part in this poll.
+
+        The first part sets the pace: once it is read, the next part is due in
+        the next poll, and so on. Each part keeping its own schedule let the
+        parts drift apart (a part pushed back by another optional read never
+        caught up), until they were too far apart to be combined.
+
+        Published cell values never outlive their data: a failed part, a round
+        that cannot be combined, or values older than two intervals make the
+        cell sensors unknown.
 
         A block whose round is half done goes first, so with many parts (7
         modules) the last part of a round is not pushed back by the next one.
         """
+        now = time.monotonic()
         order = [
             (BMS_CELL_VOLTAGES_ADDRESS, decode_bms_cell_voltages),
             (BMS_CELL_TEMPERATURES_ADDRESS, decode_bms_cell_temperatures),
@@ -899,48 +919,50 @@ class PylontechCoordinator(DataUpdateCoordinator):
         order.sort(key=lambda item: item[0] not in self._cell_round_open)
         for base, decode in order:
             blocks = self._cell_blocks(base)
+            if not blocks:
+                continue
+            published = self._cell_published.get(base)
+            max_age = 2 * self._interval(blocks[0]) + BMS_CELL_PARTS_MAX_AGE_S
+            if published and now - published[0] > max_age:
+                self._drop_cell_values(base)
             parts = self._cell_parts.setdefault(base, {})
-            for block in blocks:
+            for index, block in enumerate(blocks):
                 if self._optional_reads_this_poll:
                     return
                 if not self._optional_due(block):
                     continue
                 address = block[0]
+                last = index == len(blocks) - 1
                 # Each part is checked on its own (implausible value = failure).
                 regs = await self._read_optional(
                     block, lambda r: (decode(r), {"_cell_part": list(r)})[1]
                 )
                 if not regs:
-                    # A failed part is never combined with newer parts.
+                    # A failed part is never combined with newer parts, and
+                    # the cells it covered are no longer known.
                     parts.pop(address - base, None)
-                    if block is blocks[-1]:
+                    self._cell_part_failed.add(address)
+                    self._drop_cell_values(base)
+                    if last:
                         self._cell_round_open.discard(base)
                     continue
+                self._cell_part_failed.discard(address)
                 parts[address - base] = (time.monotonic(), regs["_cell_part"])
-                # Combine when the last part of a round is in.
-                if block is blocks[-1]:
-                    self._cell_round_open.discard(base)
-                    values = self._combine_cell_parts(base, blocks, decode)
-                else:
+                if not last:
                     self._cell_round_open.add(base)
-                    values = None
+                    # The next part follows in the next poll, unless it failed
+                    # last time (then its own pause or interval applies).
+                    following = blocks[index + 1][0]
+                    if following not in self._cell_part_failed:
+                        self._optional_next_read[following] = 0
+                    continue
+                self._cell_round_open.discard(base)
+                values = self._combine_cell_parts(base, blocks, decode)
                 if values:
                     self._slow_values.update(values)
-                    # A later failure of any part drops these values.
-                    for part_address, _, _ in blocks:
-                        self._optional_keys[part_address] = set(values)
+                    self._cell_published[base] = (time.monotonic(), set(values))
                 else:
-                    # Keep the published values tied to this part as well.
-                    published = {
-                        key for key in self._optional_keys.get(address, ())
-                        if key != "_cell_part"
-                    }
-                    for part_address, _, _ in blocks:
-                        published |= {
-                            key for key in self._optional_keys.get(part_address, ())
-                            if key != "_cell_part"
-                        }
-                    self._optional_keys[address] = published
+                    self._drop_cell_values(base)
 
     def build_device_info(self, entry) -> dict:
         """Device registry fields, enriched with firmware data when available.
@@ -1562,7 +1584,10 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     if isinstance(count, int) and count > 0:
                         if count != self._bms_cell_count:
                             self._cell_parts.clear()  # module added/removed
+                            for base in list(self._cell_published):
+                                self._drop_cell_values(base)
                             self._cell_round_open.clear()
+                            self._cell_part_failed.clear()
                         self._bms_cell_count = count
                     modules = values.get("bms_module_count")
                     if isinstance(modules, int) and modules > 0:
