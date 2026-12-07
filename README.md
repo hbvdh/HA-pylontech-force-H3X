@@ -1,8 +1,10 @@
 # Pylontech Force H3X Integration for Home Assistant via Modbus TCP
 
+<!-- ha-marketplace:exclude-start -->
 ![HACS Custom](https://img.shields.io/badge/HACS-Custom_Repository-orange.svg?style=for-the-badge)
 ![Version](https://img.shields.io/github/v/release/hbvdh/HA-pylontech-force-H3X?style=for-the-badge&label=version)
 ![Maintenance](https://img.shields.io/badge/Maintained%3F-yes-green.svg?style=for-the-badge)
+<!-- ha-marketplace:exclude-end -->
 
 A native, UI-configurable Home Assistant custom integration for the **Pylontech Force H3X** hybrid inverter and its battery (BMS). It connects directly to the inverter over Modbus TCP and reads dozens of registers in a few well-spaced blocks, so the inverter's Wi-Fi/LAN dongle is not overloaded.
 
@@ -49,6 +51,7 @@ This integration pulls comprehensive data from both the Inverter and the interna
 
 **Optional reads.** Some blocks (device information, fault bits, import limit, extended monitor block, battery statistics) are read every few minutes or hourly instead of every 5 seconds. Intervals, what happens when the firmware does not support a block, and logging are described in [docs/optional-reads.md](docs/optional-reads.md).
 
+<!-- ha-marketplace:exclude-start -->
 ## 📈 Dashboard cards
 
 Ready-made [button-card](https://github.com/custom-cards/button-card) configurations:
@@ -57,6 +60,7 @@ Ready-made [button-card](https://github.com/custom-cards/button-card) configurat
 - **Battery and cell card:** BMS summary plus every cell per module (voltage, deviation, temperature). Works with any entity prefix and any module count. Needs Extended battery statistics on. See [docs/dashboard/battery-cells-card](docs/dashboard/battery-cells-card/README.md).
 
 ---
+<!-- ha-marketplace:exclude-end -->
 
 ## ⚠️ Important: Charge & Discharge Control
 
@@ -97,14 +101,17 @@ App remains the source of truth, and all schedule details must be configured in 
 
 ---
 
+<!-- ha-marketplace:exclude-start -->
 ## 🚀 Installation
 
-### Option 1: Via HACS (recommended)
+### Option 1: Via the Marketplace (recommended)
 
-1. Open **HACS** in Home Assistant.
+Since Home Assistant 2026.11, HACS is built in as the **Marketplace**. On older versions the steps are the same in **HACS**.
+
+1. Open the **Marketplace** in Home Assistant. Custom repositories need a connection to GitHub; the Marketplace asks for it the first time.
 2. Click the three dots (⋮) in the top right corner and select **Custom repositories**.
 3. Paste the URL of this repository, select **Integration** as the type and click **Add**.
-4. Search for **Pylontech Force H3X** in HACS and click **Download**.
+4. Search for **Pylontech Force H3X** and click **Download**.
 5. **Restart Home Assistant.**
 
 ### Option 2: Manual installation
@@ -114,6 +121,7 @@ App remains the source of truth, and all schedule details must be configured in 
 3. **Restart Home Assistant.**
 
 ---
+<!-- ha-marketplace:exclude-end -->
 
 ## ⚙️ Configuration
 
@@ -162,7 +170,9 @@ Feel free to open an issue on this repository if you run into a bug.
 
 ## 🤝 Contributing & credits
 
+<!-- ha-marketplace:exclude-start -->
 Pull requests are welcome: more registers, fixes, improvements or translations.
+<!-- ha-marketplace:exclude-end -->
 
 - Original integration by [wietse108](https://github.com/wietse108/HA-pylontech-force-H3X).
 - Fault and warning bit names, and a useful cross-check of the register map, come from the official [Pylontech Research integration](https://github.com/Pylontech-Research/HA-pylontech-force-H3X) (MIT).
