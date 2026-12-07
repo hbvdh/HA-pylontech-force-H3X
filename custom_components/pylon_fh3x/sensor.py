@@ -14,6 +14,7 @@ from homeassistant.const import (
     UnitOfFrequency,
     UnitOfPower,
     UnitOfTemperature,
+    UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.const import EntityCategory
@@ -21,6 +22,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .alarms import (
+    EXCEPTION_CODE_NAMES,
     FIRMWARE_UPDATE_STATE_MAP,
     GRID_MODE_MAP,
     PCS_FAULTS,
@@ -30,7 +32,7 @@ from .alarms import (
     issues_state,
 )
 from .device import device_info, unique_id_base
-from .const import DOMAIN
+from .const import DOMAIN, GRID_PROFILE_PREFIX
 
 # All sensors are defined here. Each 'key' must match exactly the key
 # coordinator.py uses in the data dictionary.
@@ -609,6 +611,20 @@ DIAGNOSTIC_SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
     ),
 )
 
+# Grid profile, exception codes and clock (optional reads, all disabled by
+# default): see READ_GRID_PROFILE / READ_EXCEPTION_CODES / READ_CLOCK.
+GRID_PROFILE_SENSOR = _diag("grid_profile", "Grid Profile", icon="mdi:transmission-tower")
+EXCEPTION_CODES_SENSOR = _diag(
+    "exception_codes", "Exception Codes", icon="mdi:alert-octagon-outline"
+)
+CLOCK_DRIFT_SENSOR = _diag(
+    "clock_drift", "Clock Drift",
+    native_unit_of_measurement=UnitOfTime.SECONDS,
+    state_class=SensorStateClass.MEASUREMENT, icon="mdi:clock-alert-outline",
+)
+# Grid standards by number (30045). Only the one seen so far is named.
+GRID_STANDARDS = {5: "NL EN 50549-1:2019"}
+
 IDENTITY_SENSOR_TYPES: tuple[SensorEntityDescription, ...] = (
     SensorEntityDescription(
         key="pcs_software_version", name="PCS Software Version",
@@ -714,6 +730,11 @@ async def async_setup_entry(
         for description in IDENTITY_SENSOR_TYPES
     ]
     entities += [
+        PylontechGridProfileSensor(coordinator, GRID_PROFILE_SENSOR, entry),
+        PylontechExceptionCodesSensor(coordinator, EXCEPTION_CODES_SENSOR, entry),
+        PylontechClockSensor(coordinator, CLOCK_DRIFT_SENSOR, entry),
+    ]
+    entities += [
         PylontechIssueSensor(coordinator, description, entry)
         for description in ISSUE_SENSOR_TYPES
     ]
@@ -802,6 +823,79 @@ class PylontechIdentitySensor(PylontechSensor):
     @property
     def available(self) -> bool:
         return self.native_value is not None
+
+
+class PylontechGridProfileSensor(PylontechSensor):
+    """Grid standard as state; protection and power settings as attributes."""
+
+    @property
+    def _settings(self):
+        prefix = GRID_PROFILE_PREFIX
+        return {
+            key[len(prefix):]: value
+            for key, value in (self.coordinator.data or {}).items()
+            if key.startswith(prefix)
+        }
+
+    @property
+    def native_value(self):
+        code = getattr(self.coordinator, "device_identity", {}).get("pcs_safety_type")
+        if code is None:
+            return "unknown standard" if self._settings else None
+        return GRID_STANDARDS.get(code, f"standard {code}")
+
+    @property
+    def available(self) -> bool:
+        return self.native_value is not None
+
+    @property
+    def extra_state_attributes(self):
+        attributes = self._settings
+        code = getattr(self.coordinator, "device_identity", {}).get("pcs_safety_type")
+        if code is not None:
+            attributes["standard_number"] = code
+        return attributes
+
+
+class PylontechExceptionCodesSensor(PylontechSensor):
+    """Distinct exception codes in the history; all ten with names as attributes."""
+
+    @property
+    def _codes(self):
+        return (self.coordinator.data or {}).get("exception_codes")
+
+    @property
+    def native_value(self):
+        codes = self._codes
+        if codes is None:
+            return None
+        seen = list(dict.fromkeys(c for c in codes if c))
+        return ", ".join(str(c) for c in seen) if seen else "none"
+
+    @property
+    def available(self) -> bool:
+        return self._codes is not None
+
+    @property
+    def extra_state_attributes(self):
+        codes = self._codes
+        if codes is None:
+            return {}
+        return {
+            "codes": list(codes),
+            "names": [
+                EXCEPTION_CODE_NAMES.get(c, f"code {c}") if c else None for c in codes
+            ],
+        }
+
+
+class PylontechClockSensor(PylontechSensor):
+    """Inverter clock minus Home Assistant time, inverter time as attribute."""
+
+    @property
+    def extra_state_attributes(self):
+        clock = (self.coordinator.data or {}).get("inverter_clock")
+        return {"inverter_clock": clock} if clock else {}
 
 
 class PylontechIssueSensor(PylontechSensor):

@@ -131,3 +131,31 @@ GRID_MODE_MAP = {
     1: "Grid-tied",
     2: "Backup",
 }
+
+
+# Exception codes (30872-30881): our own short names for the codes seen in
+# the field and the common ones; anything else is shown as its number.
+EXCEPTION_CODE_NAMES = {
+    1: "MCU", 2: "IPC", 3: "inverter current (hardware)",
+    5: "bus voltage (hardware)", 6: "inverter current high", 8: "grid missing",
+    9: "grid voltage peak", 10: "grid voltage", 11: "grid frequency",
+    13: "grid 10-min mean voltage", 15: "bus voltage high", 16: "bus voltage low",
+    18: "islanding", 20: "temperature high", 21: "DC injection",
+    22: "NVM error", 23: "current sensor", 29: "relay", 37: "temperature low",
+    39: "low voltage ride-through", 40: "shutdown", 42: "bus unbalance",
+    45: "off-grid current peak", 46: "off-grid current high",
+    47: "switch on-grid to off-grid", 48: "switch off-grid to on-grid",
+    51: "battery SOC low", 52: "EPS overload", 53: "remote shutdown",
+    55: "first grid connection parameters",
+    101: "slave MCU", 102: "slave IPC", 104: "slave bus voltage (hardware)",
+    106: "slave battery current (hardware)", 110: "slave battery current high",
+    111: "slave battery voltage high", 112: "slave battery voltage low",
+    113: "slave bus voltage high", 114: "slave bus voltage low",
+    115: "slave leakage current", 116: "slave current sensor",
+    118: "slave leakage current device", 119: "slave bus voltage rise",
+    120: "slave insulation", 128: "slave fan", 130: "slave shutdown",
+    133: "slave CAN communication", 134: "slave chip", 135: "slave precharge relay",
+    136: "slave battery relay", 137: "slave battery shutdown",
+    139: "slave battery protection", 141: "slave precharge circuit",
+    142: "slave parallel address", 145: "slave BMS soft reset",
+}

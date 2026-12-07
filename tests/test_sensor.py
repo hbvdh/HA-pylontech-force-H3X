@@ -51,6 +51,7 @@ def load_sensor():
         "UnitOfEnergy": {"KILO_WATT_HOUR": "kWh"},
         "UnitOfFrequency": {"HERTZ": "Hz"},
         "UnitOfTemperature": {"CELSIUS": "°C"},
+        "UnitOfTime": {"SECONDS": "s"},
     }.items():
         setattr(constants, name, SimpleNamespace(**values))
     modules["homeassistant.config_entries"].ConfigEntry = object
@@ -117,6 +118,46 @@ class SensorTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, "Unknown (7)")
         coordinator.data = {}
         self.assertIsNone(sensor.native_value)
+
+    def test_grid_profile_sensor(self):
+        platform = load_sensor()
+        entry = SimpleNamespace(data={"host": "test"}, entry_id="test", title="Test")
+        coordinator = SimpleNamespace(
+            data={"grid_profile_overvoltage_1_v": 253.0, "battery_soc": 50,
+                  "grid_profile_overfrequency_response": "on"},
+            device_identity={"pcs_safety_type": 5},
+        )
+        sensor = platform.PylontechGridProfileSensor(
+            coordinator, platform.GRID_PROFILE_SENSOR, entry
+        )
+        self.assertEqual(sensor.native_value, "NL EN 50549-1:2019")
+        self.assertEqual(sensor.extra_state_attributes, {
+            "overvoltage_1_v": 253.0, "overfrequency_response": "on",
+            "standard_number": 5,
+        })
+        coordinator.device_identity = {"pcs_safety_type": 9}
+        self.assertEqual(sensor.native_value, "standard 9")
+        coordinator.device_identity, coordinator.data = {}, {}
+        self.assertIsNone(sensor.native_value)
+        self.assertFalse(sensor.available)
+
+    def test_exception_codes_sensor(self):
+        platform = load_sensor()
+        entry = SimpleNamespace(data={"host": "test"}, entry_id="test", title="Test")
+        coordinator = SimpleNamespace(data={"exception_codes": [40, 108] * 5})
+        sensor = platform.PylontechExceptionCodesSensor(
+            coordinator, platform.EXCEPTION_CODES_SENSOR, entry
+        )
+        self.assertEqual(sensor.native_value, "40, 108")
+        attributes = sensor.extra_state_attributes
+        self.assertEqual(attributes["codes"], [40, 108] * 5)
+        self.assertEqual(attributes["names"][:2], ["shutdown", "code 108"])
+        coordinator.data = {"exception_codes": [0] * 10}
+        self.assertEqual(sensor.native_value, "none")
+        self.assertEqual(sensor.extra_state_attributes["names"], [None] * 10)
+        coordinator.data = {}
+        self.assertIsNone(sensor.native_value)
+        self.assertFalse(sensor.available)
 
     def test_ac_coupled_sensors_only_when_block_is_read(self):
         import asyncio
@@ -221,6 +262,10 @@ class SensorTests(unittest.TestCase):
         # health values from the normal poll: diagnostic, off by default
         for key in ("dc_injection_current", "leakage_current", "n_pe_voltage",
                     "dc_bus_voltage"):
+            self.assertFalse(on[key], key)
+            self.assertEqual(on["_desc"][key].entity_category, "diagnostic")
+        # grid profile, exception codes, clock drift: diagnostic, off by default
+        for key in ("grid_profile", "exception_codes", "clock_drift"):
             self.assertFalse(on[key], key)
             self.assertEqual(on["_desc"][key].entity_category, "diagnostic")
         # with extended battery statistics: visible ...

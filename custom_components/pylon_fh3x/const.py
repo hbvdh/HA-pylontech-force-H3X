@@ -23,3 +23,6 @@ CONF_SERIAL = "serial"
 # cell voltages 0x1500, cell temperatures 0x1800). Off by default.
 CONF_BATTERY_DETAILS = "battery_details"
 DEFAULT_BATTERY_DETAILS = False
+
+# Data keys of the grid profile settings (one attribute each on Grid Profile).
+GRID_PROFILE_PREFIX = "grid_profile_"
