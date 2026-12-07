@@ -76,6 +76,20 @@ class SensorTests(unittest.TestCase):
                 elif device_class == "power":
                     self.assertEqual(description.native_unit_of_measurement, "W")
 
+    def test_phase_grid_and_load_power_are_active_power_in_watt(self):
+        # 30186-30190 are active power (W); load per phase is derived from them.
+        platform = load_sensor()
+        desc = {d.key: d for d in platform.SENSOR_TYPES}
+        for key in ("grid_power_r", "grid_power_s", "grid_power_t",
+                    "load_power_r", "load_power_s", "load_power_t"):
+            with self.subTest(key=key):
+                self.assertEqual(desc[key].device_class, "power")
+                self.assertEqual(desc[key].native_unit_of_measurement, "W")
+                self.assertEqual(desc[key].state_class, "measurement")
+        # nothing in the integration is apparent power any more
+        self.assertFalse([d.key for d in platform.SENSOR_TYPES
+                          if getattr(d, "device_class", None) == "apparent_power"])
+
     def test_rejected_value_is_unknown_and_recovers_in_sensor(self):
         platform = load_sensor()
         description = next(item for item in platform.SENSOR_TYPES if item.key == "total_grid_import")
