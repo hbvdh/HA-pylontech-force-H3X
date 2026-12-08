@@ -160,8 +160,10 @@ The power factor register (30106) is not used: the Pylontech cloud portal showed
 No phase values are published when the AC total or any phase voltage/current is missing, or when the values contradict each other: more active power than voltage × current allows (tolerance 5 % + 30 W per phase, for the 0.1 A resolution; this also covers no current on any phase with more than the tolerance), or a single-phase model with more than one live phase.
 
 
-## Energy counters after a restart
+## Small dips of energy counters
 
-The validator only knows the counter values it has seen since Home Assistant started. The H3X reports its lifetime counters as float32, which can come back one or two float32 steps lower (seen live: EPS output energy 159.273346 → 159.273331 kWh). Right after a restart such a value could be accepted while Home Assistant had recorded the slightly higher value before the restart, and Home Assistant then warned that a `total_increasing` sensor was not strictly increasing.
+Counters that may only rise sometimes come back a little lower: float32 noise on the lifetime counters, and EPS output energy drifting down slowly while the EPS output is not used (seen live: 10 Wh lower in 16 hours). Such a dip used to be rejected, which made the sensor unknown for as long as the value stayed lower — 16 hours for EPS output energy.
 
-The counter sensors therefore restore their last value at startup and hold it when a new value is only a little lower: up to 4 float32 steps or 0.001 kWh, whichever is larger. A larger drop, such as a daily counter starting again at midnight, passes through as a reset.
+A value below the last accepted one, but by less than 10 %, now keeps the last accepted value. A drop of more than 10 % is a reset candidate as before (for example the daily counters at midnight). Impossibly fast increases are still rejected.
+
+The validator only knows the values it has seen since Home Assistant started. The counter sensors therefore also restore their last value at startup and apply the same 10 % rule, so Home Assistant never sees a total_increasing sensor go down after a restart.

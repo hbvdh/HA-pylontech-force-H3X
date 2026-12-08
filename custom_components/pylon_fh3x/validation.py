@@ -313,6 +313,12 @@ class TelemetryValidator:
             elif previous is None:
                 # A first sample is expected at startup; do not warn about it.
                 data.pop(key)
+            elif COUNTER_RESET_RATIO * previous[0] <= data[key] < previous[0]:
+                # A small dip of a counter that may only rise (float32 noise,
+                # or a counter that drifts down while it is not in use, seen
+                # on EPS output energy): keep the last accepted value instead
+                # of making the sensor unknown. Not a reset (that is >10 %).
+                data[key] = previous[0]
             elif key in self._pending_counters and not had_candidate:
                 # First sample of a possible reset (e.g. the daily counters at
                 # midnight): hold it back quietly. A warning follows only when

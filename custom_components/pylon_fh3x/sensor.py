@@ -779,26 +779,24 @@ class PylontechSensor(CoordinatorEntity, SensorEntity):
         return self.coordinator.data.get(self.entity_description.key)
 
 
-# A total_increasing counter may dip by a few float32 steps (seen live: EPS
-# output energy 159.273346 -> 159.273331 kWh, one float32 step, right after a
-# restart, when the validator does not know the last value yet). Home
-# Assistant then warns that the state is not strictly increasing. Dips up to
-# this size hold the last value; larger drops (a reset) pass through.
-TOTAL_DIP_TOLERANCE_KWH = 0.001
-TOTAL_DIP_FLOAT32_STEPS = 4
+# A total_increasing counter may come back a little lower (float32 noise, or
+# EPS output energy drifting down while the EPS output is not used). The
+# validator keeps the last value while running, but right after a restart it
+# does not know the value Home Assistant recorded before. Lower values within
+# 10 % hold the last value; a larger drop (a reset) passes through. Same 10 %
+# as the validator and Home Assistant's own reset detection.
+TOTAL_RESET_RATIO = 0.9
 
 
-def tiny_dip(previous, current) -> bool:
-    """True when current is a little below previous (float32 noise, no reset)."""
+def small_dip(previous, current) -> bool:
+    """True when current is below previous, but by less than a reset."""
     if not (isinstance(previous, (int, float)) and isinstance(current, (int, float))):
         return False
-    step = 2 ** (math.frexp(max(abs(previous), abs(current)))[1] - 24)
-    tolerance = max(TOTAL_DIP_TOLERANCE_KWH, TOTAL_DIP_FLOAT32_STEPS * step)
-    return previous - tolerance <= current < previous
+    return TOTAL_RESET_RATIO * previous <= current < previous
 
 
 class PylontechTotalSensor(PylontechSensor, RestoreSensor):
-    """Total-increasing counter that never shows a tiny dip.
+    """Total-increasing counter that never shows a small dip.
 
     The last value is restored at startup, so a value just below the one
     Home Assistant recorded before the restart is held as well.
@@ -821,7 +819,7 @@ class PylontechTotalSensor(PylontechSensor, RestoreSensor):
         value = (self.coordinator.data or {}).get(self.entity_description.key)
         if value is None:
             return None
-        if tiny_dip(self._last_total, value):
+        if small_dip(self._last_total, value):
             return self._last_total
         self._last_total = value
         return value

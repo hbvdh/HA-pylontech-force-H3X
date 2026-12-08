@@ -135,7 +135,7 @@ class SensorTests(unittest.TestCase):
         coordinator.data = {}
         self.assertIsNone(sensor.native_value)
 
-    def test_total_counter_never_shows_a_tiny_dip(self):
+    def test_total_counter_never_shows_a_small_dip(self):
         import asyncio
 
         platform = load_sensor()
@@ -149,6 +149,8 @@ class SensorTests(unittest.TestCase):
         # Seen live: one float32 step lower right after the restart
         coordinator.data = {"eps_output_energy": 159.273330688477}
         self.assertEqual(sensor.native_value, 159.273345947266)
+        coordinator.data = {"eps_output_energy": 159.263412475586}  # 10 Wh lower
+        self.assertEqual(sensor.native_value, 159.273345947266)
         coordinator.data = {"eps_output_energy": 159.29}
         self.assertEqual(sensor.native_value, 159.29)
         coordinator.data = {"eps_output_energy": 159.2895}      # dip again
@@ -161,12 +163,14 @@ class SensorTests(unittest.TestCase):
         coordinator.data = {}
         self.assertIsNone(sensor.native_value)
 
-    def test_small_daily_counter_reset_is_not_held(self):
+    def test_small_dip_is_held_and_reset_passes(self):
         platform = load_sensor()
-        self.assertFalse(platform.tiny_dip(0.05, 0.0))         # reset from 50 Wh
-        self.assertTrue(platform.tiny_dip(1300.19, 1300.1898))  # float32 noise
-        self.assertFalse(platform.tiny_dip(1300.19, 1299.0))   # real drop
-        self.assertFalse(platform.tiny_dip(None, 5.0))
+        self.assertTrue(platform.small_dip(159.273330688477, 159.263412475586))  # live
+        self.assertTrue(platform.small_dip(1300.19, 1299.0))
+        self.assertFalse(platform.small_dip(0.05, 0.0))         # daily reset from 50 Wh
+        self.assertFalse(platform.small_dip(1300.19, 100.0))    # real reset
+        self.assertFalse(platform.small_dip(10.0, 10.5))        # rising
+        self.assertFalse(platform.small_dip(None, 5.0))
 
     def test_total_increasing_sensors_use_the_total_class(self):
         import asyncio
