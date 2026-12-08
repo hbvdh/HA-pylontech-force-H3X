@@ -552,6 +552,17 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         put_float(self.blocks[30156], 24, 159.3)      # rises again: shown
         self.assertAlmostEqual((await self.poll())["eps_output_energy"], 159.3, places=3)
 
+    async def test_counter_drifting_down_is_confirmed_at_startup(self):
+        # Seen live after a restart: every sample a bit lower than the one
+        # before, so the startup value was never confirmed (unknown 11 min).
+        values = (159.263412475586, 159.2633, 159.26329, 159.2632)
+        put_float(self.blocks[30156], 24, values[0])
+        self.assertIsNone((await self.poll()).get("eps_output_energy"))
+        for value in values[1:]:
+            put_float(self.blocks[30156], 24, value)
+            self.assertAlmostEqual(
+                (await self.poll())["eps_output_energy"], values[0], places=4)
+
     async def test_counter_gap_uses_elapsed_time_since_last_valid_value(self):
         await self.poll()
         await self.poll()

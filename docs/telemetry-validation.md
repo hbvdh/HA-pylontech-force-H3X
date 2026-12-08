@@ -164,6 +164,6 @@ No phase values are published when the AC total or any phase voltage/current is 
 
 Counters that may only rise sometimes come back a little lower: float32 noise on the lifetime counters, and EPS output energy drifting down slowly while the EPS output is not used (seen live: 10 Wh lower in 16 hours). Such a dip used to be rejected, which made the sensor unknown for as long as the value stayed lower — 16 hours for EPS output energy.
 
-A value below the last accepted one, but by less than 10 %, now keeps the last accepted value. A drop of more than 10 % is a reset candidate as before (for example the daily counters at midnight). Impossibly fast increases are still rejected.
+A value below the last accepted one, but by less than 10 %, now keeps the last accepted value. The same holds for the confirmation of the first value after a start: a counter that drifts down never gives two rising samples in a row, so a small dip confirms the first value as well (it stayed unknown for 11 minutes before). A drop of more than 10 % is a reset candidate as before (for example the daily counters at midnight). Impossibly fast increases are still rejected.
 
 The validator only knows the values it has seen since Home Assistant started. The counter sensors therefore also restore their last value at startup and apply the same 10 % rule, so Home Assistant never sees a total_increasing sensor go down after a restart.
