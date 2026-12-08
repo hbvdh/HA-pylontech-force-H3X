@@ -4,7 +4,8 @@ import logging
 import math
 import struct
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from pymodbus.client import AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusException
@@ -12,7 +13,9 @@ from pymodbus.exceptions import ModbusException
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_SERIAL, DOMAIN, DEFAULT_SCAN_INTERVAL, MANUFACTURER, MODEL
+from .const import (
+    CONF_SERIAL, DOMAIN, DEFAULT_SCAN_INTERVAL, GRID_PROFILE_PREFIX, MANUFACTURER, MODEL,
+)
 from . import identity
 from .identity import IdentityGuard
 from .validation import TelemetryValidator, VALUE_RANGES
@@ -107,6 +110,14 @@ READ_BMS_SYSTEM = 300          # 0x1100/79 (BMS, slave 1)
 READ_BMS_CELL_VOLTAGES = 900       # 0x1500/n (BMS, slave 1) cell voltages
 READ_BMS_CELL_TEMPERATURES = 900   # 0x1800/n (BMS, slave 1) cell temperatures
 
+# Grid profile (protection and active power settings of the grid standard),
+# exception code history and the inverter clock. Settings change rarely, so
+# the profile and the clock are read hourly. The profile is read only in the
+# ranges that hold registers (gaps are skipped), each range a block of its own.
+READ_GRID_PROFILE = 3600       # 40300/8, 40310/45, 40356/2, 40408/13, 40432/9
+READ_EXCEPTION_CODES = 300     # 30872/10  last exception codes
+READ_CLOCK = 3600              # 40932/4   inverter clock (local time)
+
 # Logging: a successful optional read is logged at DEBUG (address, duration);
 # enable debug logging for the integration to see every read. A failed read is
 # always logged at WARNING.
@@ -129,6 +140,11 @@ FAULT_BITS_BLOCK = (30148, 5, 2)
 SITE_LIMIT_BLOCK = (40937, 2, 2)
 MONITOR_EXT_BLOCK = (30600, 60, 2)
 BMS_SYSTEM_BLOCK = (0x1100, 79, 1)
+GRID_PROFILE_BLOCKS = (
+    (40300, 8, 2), (40310, 45, 2), (40356, 2, 2), (40408, 13, 2), (40432, 9, 2),
+)
+EXCEPTION_CODES_BLOCK = (30872, 10, 2)
+CLOCK_BLOCK = (40932, 4, 2)
 # Register count is the cell count reported by 0x1100 (96 on a 3-module FH3X,
 # 128 with 4 modules, up to 224 with 7 modules on the three-phase FH3X).
 BMS_CELL_VOLTAGES_ADDRESS = 0x1500
@@ -186,6 +202,9 @@ def block_interval(block) -> int:
         BMS_SYSTEM_BLOCK[0]: "READ_BMS_SYSTEM",
         BMS_CELL_VOLTAGES_ADDRESS: "READ_BMS_CELL_VOLTAGES",
         BMS_CELL_TEMPERATURES_ADDRESS: "READ_BMS_CELL_TEMPERATURES",
+        EXCEPTION_CODES_BLOCK[0]: "READ_EXCEPTION_CODES",
+        CLOCK_BLOCK[0]: "READ_CLOCK",
+        **{b[0]: "READ_GRID_PROFILE" for b in GRID_PROFILE_BLOCKS},
     }.get(cell_base_address(block[0]))
     return max(0, int(globals()[setting])) if setting else 0
 
@@ -297,6 +316,7 @@ def decode_device_info_ext(regs):
         "pcs_software_version": _version_4(regs, 3),
         "pcs_afci_firmware_version": _version_4(regs, 25),
         "pcs_parallel_machine_count": get_16bit_uint(regs, 35),
+        "pcs_safety_type": get_16bit_uint(regs, 9),                # 30045
     }
 
 
@@ -423,6 +443,94 @@ def decode_bms_cell_temperatures(regs):
         "bms_cell_temperatures": temps,
         "bms_cell_temperature_avg": round(sum(temps) / len(temps), 2),
     }
+
+
+# Grid profile registers: (address, attribute, scale, unit, registers).
+# U32 values (two registers) are times in ms. Our own names and grouping.
+GRID_PROFILE_FIELDS = (
+    (40300, "first_connect_voltage_max_v", 0.1, 1),
+    (40301, "first_connect_voltage_min_v", 0.1, 1),
+    (40302, "first_connect_frequency_max_hz", 0.01, 1),
+    (40303, "first_connect_frequency_min_hz", 0.01, 1),
+    (40304, "first_connect_check_time_ms", 1, 2),
+    (40306, "first_connect_delay_s", 1, 1),
+    (40307, "first_connect_ramp_pct_per_min", 0.1, 1),
+    (40310, "overvoltage_1_v", 0.1, 1), (40311, "overvoltage_1_trip_ms", 1, 2),
+    (40313, "overvoltage_2_v", 0.1, 1), (40314, "overvoltage_2_trip_ms", 1, 2),
+    (40316, "overvoltage_3_v", 0.1, 1), (40317, "overvoltage_3_trip_ms", 1, 2),
+    (40319, "undervoltage_1_v", 0.1, 1), (40320, "undervoltage_1_trip_ms", 1, 2),
+    (40322, "undervoltage_2_v", 0.1, 1), (40323, "undervoltage_2_trip_ms", 1, 2),
+    (40325, "undervoltage_3_v", 0.1, 1), (40326, "undervoltage_3_trip_ms", 1, 2),
+    (40328, "overfrequency_1_hz", 0.01, 1), (40329, "overfrequency_1_trip_ms", 1, 2),
+    (40331, "overfrequency_2_hz", 0.01, 1), (40332, "overfrequency_2_trip_ms", 1, 2),
+    (40334, "overfrequency_3_hz", 0.01, 1), (40335, "overfrequency_3_trip_ms", 1, 2),
+    (40337, "underfrequency_1_hz", 0.01, 1), (40338, "underfrequency_1_trip_ms", 1, 2),
+    (40340, "underfrequency_2_hz", 0.01, 1), (40341, "underfrequency_2_trip_ms", 1, 2),
+    (40343, "underfrequency_3_hz", 0.01, 1), (40344, "underfrequency_3_trip_ms", 1, 2),
+    (40346, "voltage_10min_mean_v", 0.1, 1),
+    (40347, "voltage_10min_mean_trip_ms", 1, 2),
+    (40349, "reconnect_voltage_max_v", 0.1, 1),
+    (40350, "reconnect_voltage_min_v", 0.1, 1),
+    (40351, "reconnect_frequency_max_hz", 0.01, 1),
+    (40352, "reconnect_frequency_min_hz", 0.01, 1),
+    (40353, "reconnect_check_time_ms", 1, 2),
+    (40356, "reconnect_delay_s", 1, 1),
+    (40357, "reconnect_ramp_pct_per_min", 0.1, 1),
+    (40408, "power_increase_rate_pct_per_min", 0.1, 1),
+    (40409, "power_decrease_rate_pct_per_min", 0.1, 1),
+    (40410, "fixed_active_power_pct", 1, 1),
+    (40411, "overfrequency_response", 1, 1),
+    (40412, "fixed_active_power_response_s", 1, 1),
+    (40413, "overfrequency_response_mode", 1, 1),
+    (40414, "overfrequency_response_start_hz", 0.01, 1),
+    (40415, "overfrequency_response_stop_hz", 0.01, 1),
+    (40416, "overfrequency_drop_rate_pct_per_min", 0.1, 1),
+    (40417, "overfrequency_response_back_hz", 0.01, 1),
+    (40418, "overfrequency_recovery_rate_pct_per_min", 0.1, 1),
+    (40419, "overfrequency_response_delay_s", 1, 1),
+    (40420, "overfrequency_recovery_delay_s", 1, 1),
+    (40432, "underfrequency_response", 1, 1),
+    (40433, "underfrequency_response_mode", 1, 1),
+    (40434, "underfrequency_response_start_hz", 0.01, 1),
+    (40435, "underfrequency_response_stop_hz", 0.01, 1),
+    (40436, "underfrequency_response_back_hz", 0.01, 1),
+    (40437, "underfrequency_response_delay_s", 1, 1),
+    (40438, "underfrequency_recovery_delay_s", 1, 1),
+    (40439, "underfrequency_increase_rate_pct_per_min", 0.1, 1),
+    (40440, "underfrequency_decrease_rate_pct_per_min", 0.1, 1),
+)
+_MODES = {1: "hysteresis", 2: "no hysteresis"}
+_ON_OFF = {0: "off", 1: "on"}
+
+
+def decode_grid_profile(block):
+    """Decoder for one grid profile block: flat 'grid_profile_*' keys."""
+    start, count, _ = block
+
+    def decode(regs):
+        values = {}
+        for address, name, scale, size in GRID_PROFILE_FIELDS:
+            offset = address - start
+            if not 0 <= offset <= count - size:
+                continue
+            raw = (regs[offset] << 16) | regs[offset + 1] if size == 2 else regs[offset]
+            if name.endswith("_response"):
+                value = _ON_OFF.get(raw, raw)
+            elif name.endswith("_mode"):
+                value = _MODES.get(raw, raw)
+            elif scale == 1:
+                value = raw
+            else:
+                value = round(raw * scale, 3)
+            values[GRID_PROFILE_PREFIX + name] = value
+        return values
+
+    return decode
+
+
+def decode_exception_codes(regs):
+    """PCS 30872-30881: the last ten exception codes (0 = empty)."""
+    return {"exception_codes": list(regs)}
 
 
 def decode_site_limit(regs):
@@ -889,6 +997,31 @@ class PylontechCoordinator(DataUpdateCoordinator):
             address, count, slave, duration, error, outcome,
         )
         return None
+
+    def _local_now(self) -> datetime:
+        """Current time in Home Assistant's time zone (system zone otherwise)."""
+        hass = getattr(self, "hass", None)
+        zone = getattr(getattr(hass, "config", None), "time_zone", None)
+        try:
+            return datetime.now(ZoneInfo(zone)) if zone else datetime.now().astimezone()
+        except Exception:  # unknown zone name
+            return datetime.now().astimezone()
+
+    def _decode_clock(self, regs):
+        """PCS 40932-40935: inverter clock (local time) and its drift in s.
+
+        year | month<<8 + day | hour<<8 + minute | second<<8 + weekday.
+        Positive drift: the inverter clock is ahead.
+        """
+        now = self._local_now()
+        clock = datetime(
+            regs[0], regs[1] >> 8, regs[1] & 0xFF,
+            regs[2] >> 8, regs[2] & 0xFF, regs[3] >> 8, tzinfo=now.tzinfo,
+        )  # ValueError on an impossible date counts as a failed read
+        return {
+            "clock_drift": round((clock - now).total_seconds()),
+            "inverter_clock": clock.replace(tzinfo=None).isoformat(),
+        }
 
     def _drop_cell_values(self, base) -> None:
         """Remove the published values of a cell block (sensors go unknown)."""
@@ -1539,6 +1672,9 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     (FAULT_BITS_BLOCK, decode_fault_bits),
                     (MONITOR_EXT_BLOCK, decode_monitor_ext),
                     (SITE_LIMIT_BLOCK, decode_site_limit),
+                    (EXCEPTION_CODES_BLOCK, decode_exception_codes),
+                    (CLOCK_BLOCK, self._decode_clock),
+                    *((b, decode_grid_profile(b)) for b in GRID_PROFILE_BLOCKS),
                 ):
                     values = await self._read_optional(block, decode)
                     if values:

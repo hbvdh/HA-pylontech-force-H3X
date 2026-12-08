@@ -43,6 +43,7 @@ Read once per hour.
 | 30036 | U16 | W | Maximum output power |
 | 30039 | 4 × U8 | | PCS firmware version (Vx.x.x.x) |
 | 30061 | 4 × U8 | | AFCI firmware version |
+| 30045 | U16 | | Grid standard number (5 = NL EN 50549-1:2019) |
 | 30071 | U16 | | Number of inverters in parallel |
 
 The serial number identifies the H3X. When a different serial number answers, it is
@@ -158,6 +159,36 @@ EMS mode values:
 
 Every write is read back. If the H3X does not confirm the new value, Home Assistant
 reports an error instead of silently keeping the old value.
+
+### Grid profile, exception codes and clock
+
+Read-only, shown as three diagnostic sensors that are disabled by default.
+
+**Grid profile** (every hour). The protection and active power settings of the grid
+standard, read only in the ranges that hold registers, each range a block of its own:
+40300 ×8, 40310 ×45, 40356 ×2, 40408 ×13, 40432 ×9. Voltages are U16 in 0.1 V,
+frequencies U16 in 0.01 Hz, ramps U16 in 0.1 %Pn/min, trip and check times U32 in ms,
+delays U16 in s.
+
+| Register | Meaning |
+| --- | --- |
+| 40300–40307 | First connection: voltage and frequency window, check time, delay, ramp |
+| 40310–40326 | Overvoltage and undervoltage, three stages each: level and trip time |
+| 40328–40344 | Overfrequency and underfrequency, three stages each: level and trip time |
+| 40346–40347 | 10-minute mean voltage: level and trip time |
+| 40349–40357 | Reconnection after a grid fault: voltage and frequency window, check time, delay, ramp |
+| 40408–40409 | Active power increase and decrease rate |
+| 40410, 40412 | Fixed active power (%) and its response time |
+| 40411, 40413–40420 | Overfrequency response: on/off, mode, start, stop, drop rate, back, recovery rate, delays |
+| 40432–40440 | Underfrequency response: on/off, mode, start, stop, back, delays, rates |
+
+**Exception codes** (every 5 minutes): 30872–30881, ten U16, the last exception codes
+(0 = empty). The integration names the known codes in `alarms.py` (for example 40 =
+shutdown); unknown codes are shown as their number.
+
+**Clock** (every hour): 40932–40935 holds the inverter's local time as year, then
+month·256 + day, hour·256 + minute, second·256 + weekday. The integration shows the
+difference with Home Assistant's time in seconds (positive: the inverter is ahead).
 
 ---
 

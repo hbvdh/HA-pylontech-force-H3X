@@ -23,10 +23,12 @@ TEST_INTERVALS = {
     "READ_FAULT_BITS": 30, "READ_SITE_LIMIT": 30, "READ_MONITOR_EXT": 30,
     "READ_BMS_SYSTEM": 30,
     "READ_BMS_CELL_VOLTAGES": 30, "READ_BMS_CELL_TEMPERATURES": 30,
+    "READ_GRID_PROFILE": 3600, "READ_EXCEPTION_CODES": 30, "READ_CLOCK": 3600,
 }
 POLLS_PER_SLOW_READ = 6  # 6 polls x 5 s = 30 s
 OPTIONAL_ADDRESSES = (
     30010, 30036, 0x1000, 30148, 30600, 40937, 0x1100, 0x1500, 0x1800,
+    30872, 40932, 40300, 40310, 40356, 40408, 40432,
 )
 CELL_ADDRESSES = (0x1500, 0x1800)
 
@@ -82,6 +84,18 @@ def optional_blocks():
     temps[4], temps[60] = 197, 0xFFF6   # 19.7 degC, cell 61 at -1.0 degC
     blocks[0x1800] = temps
     blocks[40937] = [0, 7000]
+    ext[9] = 5                       # 30045 grid standard NL EN 50549-1
+    blocks[30872] = [40, 108] * 5    # exception codes, as seen live
+    blocks[40932] = [2026, (12 << 8) | 7, (23 << 8) | 50, (30 << 8) | 1]
+    blocks[40300] = [2530, 1955, 5010, 4950, 0, 1000, 60, 6000]
+    profile = [0] * 45
+    profile[0], profile[1:3] = 2530, [0, 1800]          # 40310 OV1 253 V, 1.8 s
+    profile[36] = 3000                                  # 40346 10-min mean 300 V
+    profile[43:45] = [0, 50]                            # 40353 recovery 50 ms
+    blocks[40310] = profile
+    blocks[40356] = [60, 90]
+    blocks[40408] = [60000, 60000, 100, 1, 0, 2, 5020, 5270, 6000, 5010, 90, 0, 60]
+    blocks[40432] = [0, 1, 4980, 4910, 5000, 0, 300, 1000, 200]
     put_int(blocks[30100], 10, -840)
     put_float(blocks[30100], 12, 12.5)
     blocks[30100][17] = 0
@@ -562,6 +576,48 @@ class OptionalReadTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(4 * POLLS_PER_SLOW_READ + 30):
             data = await self.poll()
         self.assertNotIn("bms_cell_voltages", data)
+
+    async def test_grid_profile_is_read_in_its_register_ranges(self):
+        data = await self.poll()
+        for address, count in ((40300, 8), (40310, 45), (40356, 2),
+                               (40408, 13), (40432, 9)):
+            self.assertEqual(self.counts[address], count, address)
+        p = "grid_profile_"
+        self.assertEqual(data[p + "first_connect_voltage_max_v"], 253.0)
+        self.assertEqual(data[p + "first_connect_ramp_pct_per_min"], 600.0)
+        self.assertEqual(data[p + "overvoltage_1_v"], 253.0)
+        self.assertEqual(data[p + "overvoltage_1_trip_ms"], 1800)
+        self.assertEqual(data[p + "voltage_10min_mean_v"], 300.0)
+        self.assertEqual(data[p + "reconnect_check_time_ms"], 50)
+        self.assertEqual(data[p + "reconnect_delay_s"], 60)
+        self.assertEqual(data[p + "reconnect_ramp_pct_per_min"], 9.0)
+        self.assertEqual(data[p + "power_increase_rate_pct_per_min"], 6000.0)
+        self.assertEqual(data[p + "overfrequency_response"], "on")
+        self.assertEqual(data[p + "overfrequency_response_mode"], "no hysteresis")
+        self.assertEqual(data[p + "overfrequency_response_start_hz"], 50.2)
+        self.assertEqual(data[p + "overfrequency_drop_rate_pct_per_min"], 600.0)
+        self.assertEqual(data[p + "underfrequency_response"], "off")
+        self.assertEqual(data[p + "underfrequency_response_mode"], "hysteresis")
+        self.assertEqual(data[p + "underfrequency_decrease_rate_pct_per_min"], 20.0)
+        self.assertEqual(self.coordinator.device_identity["pcs_safety_type"], 5)
+
+    async def test_exception_codes_are_read(self):
+        data = await self.poll()
+        self.assertEqual(data["exception_codes"], [40, 108] * 5)
+
+    async def test_clock_drift_against_local_time(self):
+        from datetime import datetime, timezone
+        fixed = datetime(2026, 12, 7, 23, 50, 0, tzinfo=timezone.utc)
+        self.coordinator._local_now = lambda: fixed
+        data = await self.poll()
+        self.assertEqual(data["clock_drift"], 30)       # inverter 30 s ahead
+        self.assertEqual(data["inverter_clock"], "2026-12-07T23:50:30")
+
+    async def test_impossible_clock_is_a_failed_read(self):
+        self.blocks[40932] = [2026, (13 << 8) | 7, 0, 0]   # month 13
+        data = await self.poll()
+        self.assertNotIn("clock_drift", data)
+        self.assertEqual(self.coordinator._optional_failures[40932], 1)
 
     async def test_too_many_cells_are_skipped(self):
         self.blocks[0x1100][55] = 800
