@@ -48,7 +48,7 @@ This integration pulls comprehensive data from both the Inverter and the interna
 * **🚨 Faults & warnings (diagnostic):** Inverter Problem (binary), Inverter Faults and Inverter Warnings as readable text with the raw bits as attributes, Fault Code, Warning Code, Firmware Update State.
 * **🏷️ Device information:** model, serial number, PCS firmware and BMS/HMI version on the device page, plus diagnostic sensors for the PCS, AFCI, BMS and HMI versions and the PCS rated output power.
 * **📏 Grid Import Power Limit (diagnostic):** the import limit configured in the inverter (register 40937, read-only).
-* **🧾 Grid Profile, Exception Codes, Clock Drift (diagnostic, disabled by default):** the grid standard with all protection and active power settings as attributes (hourly), the last ten exception codes with names (every 5 min), and the difference between the inverter clock and Home Assistant in seconds (hourly). Read-only.
+* **🧾 Grid Profile, Exception Codes, Clock Drift (diagnostic, disabled by default):** the grid standard with all protection and active power settings as attributes (hourly), the last ten exception codes with names (every 5 min), and the difference between the inverter clock and Home Assistant in seconds (hourly). Read-only. The clock value seen through the dongle can be up to about 10 s old, so Clock Drift shows large deviations (minutes, a clock reset after a power cut) rather than seconds.
 
 **Optional reads.** Some blocks (device information, fault bits, import limit, extended monitor block, battery statistics) are read every few minutes or hourly instead of every 5 seconds. Intervals, what happens when the firmware does not support a block, and logging are described in [docs/optional-reads.md](docs/optional-reads.md).
 
