@@ -183,6 +183,13 @@ class TelemetryValidator:
             self._counters[key] = (value, now)
             self._pending_counters.pop(key, None)
             return True
+        if pending is not None and COUNTER_RESET_RATIO * pending[0] <= value < pending[0]:
+            # A counter drifting down (EPS output energy) never gives two
+            # rising samples in a row. A small dip confirms the candidate too;
+            # the higher value is kept, and validate() shows that one.
+            self._counters[key] = (pending[0], now)
+            self._pending_counters.pop(key, None)
+            return True
         self._pending_counters[key] = (value, now)
         return False
 
@@ -305,6 +312,8 @@ class TelemetryValidator:
             previous = self._counters.get(key)
             had_candidate = key in self._pending_counters
             if self._counter_valid(key, data[key], now):
+                # Confirmed on a small dip: show the confirmed (higher) value.
+                data[key] = max(data[key], self._counters[key][0])
                 # Back in the old range: the drop was a bad reading, not a reset.
                 if unconfirmed is not None and (
                     data[key] >= COUNTER_RESET_RATIO * unconfirmed[1]
@@ -313,6 +322,12 @@ class TelemetryValidator:
             elif previous is None:
                 # A first sample is expected at startup; do not warn about it.
                 data.pop(key)
+            elif COUNTER_RESET_RATIO * previous[0] <= data[key] < previous[0]:
+                # A small dip of a counter that may only rise (float32 noise,
+                # or a counter that drifts down while it is not in use, seen
+                # on EPS output energy): keep the last accepted value instead
+                # of making the sensor unknown. Not a reset (that is >10 %).
+                data[key] = previous[0]
             elif key in self._pending_counters and not had_candidate:
                 # First sample of a possible reset (e.g. the daily counters at
                 # midnight): hold it back quietly. A warning follows only when

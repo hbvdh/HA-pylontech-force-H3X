@@ -15,9 +15,24 @@ class SensorEntityStub:
     pass
 
 
+class RestoreSensorStub(SensorEntityStub):
+    """Stands in for RestoreSensor: returns what the test put in last_data."""
+
+    last_data = None
+
+    async def async_added_to_hass(self):
+        pass
+
+    async def async_get_last_sensor_data(self):
+        return self.last_data
+
+
 class CoordinatorEntityStub:
     def __init__(self, coordinator):
         self.coordinator = coordinator
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass() if hasattr(super(), "async_added_to_hass") else None
 
 
 def load_sensor():
@@ -39,6 +54,7 @@ def load_sensor():
     )})
     sensor.SensorStateClass = SimpleNamespace(MEASUREMENT="measurement", TOTAL_INCREASING="total_increasing")
     sensor.SensorEntity = SensorEntityStub
+    sensor.RestoreSensor = RestoreSensorStub
     sensor.SensorEntityDescription = SimpleNamespace
     constants = modules["homeassistant.const"]
     constants.PERCENTAGE = "%"
@@ -118,6 +134,62 @@ class SensorTests(unittest.TestCase):
         self.assertEqual(sensor.native_value, "Unknown (7)")
         coordinator.data = {}
         self.assertIsNone(sensor.native_value)
+
+    def test_total_counter_never_shows_a_small_dip(self):
+        import asyncio
+
+        platform = load_sensor()
+        entry = SimpleNamespace(data={"host": "test"}, entry_id="test", title="Test")
+        desc = {d.key: d for d in platform.SENSOR_TYPES}["eps_output_energy"]
+        coordinator = SimpleNamespace(data={})
+        sensor = platform.PylontechTotalSensor(coordinator, desc, entry)
+        # Value recorded before the restart, restored at startup
+        sensor.last_data = SimpleNamespace(native_value=159.273345947266)
+        asyncio.run(sensor.async_added_to_hass())
+        # Seen live: one float32 step lower right after the restart
+        coordinator.data = {"eps_output_energy": 159.273330688477}
+        self.assertEqual(sensor.native_value, 159.273345947266)
+        coordinator.data = {"eps_output_energy": 159.263412475586}  # 10 Wh lower
+        self.assertEqual(sensor.native_value, 159.273345947266)
+        coordinator.data = {"eps_output_energy": 159.29}
+        self.assertEqual(sensor.native_value, 159.29)
+        coordinator.data = {"eps_output_energy": 159.2895}      # dip again
+        self.assertEqual(sensor.native_value, 159.29)
+        # a real reset (daily counter at midnight) passes through
+        coordinator.data = {"eps_output_energy": 0.0}
+        self.assertEqual(sensor.native_value, 0.0)
+        coordinator.data = {"eps_output_energy": 0.01}
+        self.assertEqual(sensor.native_value, 0.01)
+        coordinator.data = {}
+        self.assertIsNone(sensor.native_value)
+
+    def test_small_dip_is_held_and_reset_passes(self):
+        platform = load_sensor()
+        self.assertTrue(platform.small_dip(159.273330688477, 159.263412475586))  # live
+        self.assertTrue(platform.small_dip(1300.19, 1299.0))
+        self.assertFalse(platform.small_dip(0.05, 0.0))         # daily reset from 50 Wh
+        self.assertFalse(platform.small_dip(1300.19, 100.0))    # real reset
+        self.assertFalse(platform.small_dip(10.0, 10.5))        # rising
+        self.assertFalse(platform.small_dip(None, 5.0))
+
+    def test_total_increasing_sensors_use_the_total_class(self):
+        import asyncio
+
+        platform = load_sensor()
+        entry = SimpleNamespace(data={"host": "test"}, entry_id="e1", title="Test")
+        coordinator = SimpleNamespace(
+            data={}, bms_system_enabled=True,
+            bms_cell_voltages_enabled=False, bms_cell_temperatures_enabled=False,
+        )
+        hass = SimpleNamespace(data={platform.DOMAIN: {"e1": coordinator}})
+        added = []
+        asyncio.run(platform.async_setup_entry(hass, entry, added.extend))
+        totals = [e for e in added
+                  if getattr(e.entity_description, "state_class", None) == "total_increasing"]
+        self.assertTrue(totals)
+        for entity in totals:
+            self.assertIsInstance(entity, platform.PylontechTotalSensor,
+                                  entity.entity_description.key)
 
     def test_grid_profile_sensor(self):
         platform = load_sensor()

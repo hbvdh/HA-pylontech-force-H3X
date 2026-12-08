@@ -105,9 +105,10 @@ class DailyCounterTests(unittest.TestCase):
         self.assertEqual(len(self.warnings), 1)
         self.assertIn("not confirmed", self.warnings[0])
 
-    def test_small_dip_is_still_rejected(self):
+    def test_small_dip_keeps_the_last_value(self):
+        # A dip below 10 % is no reset: the last accepted value stays shown.
         self.run_polls(9.87, BLOCK_S)
-        self.assertNotIn(KEY, self.run_polls(9.50, BLOCK_S))
+        self.assertEqual(self.run_polls(9.50, BLOCK_S)[KEY], 9.87)
 
     def test_after_the_block_paused_the_value_starts_fresh(self):
         # Paused block (no answer): values dropped for an hour, then 3 kWh more.

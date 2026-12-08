@@ -1,5 +1,8 @@
 """Sensor platform for Pylontech Force H3X."""
+import math
+
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -702,9 +705,15 @@ async def async_setup_entry(
         descriptions += EPS_CURRENT_SENSOR_TYPES
     if getattr(coordinator, "bms_system_enabled", False):
         descriptions += BMS_SYSTEM_SENSOR_TYPES
+    def sensor_class(description):
+        if description.key in LOAD_PHASE_KEYS:
+            return PylontechLoadPhaseSensor
+        if getattr(description, "state_class", None) == SensorStateClass.TOTAL_INCREASING:
+            return PylontechTotalSensor
+        return PylontechSensor
+
     entities = [
-        (PylontechLoadPhaseSensor if description.key in LOAD_PHASE_KEYS
-         else PylontechSensor)(coordinator, description, entry)
+        sensor_class(description)(coordinator, description, entry)
         for description in descriptions
     ]
     entities.append(
@@ -768,6 +777,52 @@ class PylontechSensor(CoordinatorEntity, SensorEntity):
         """Return the state of the sensor."""
         # Value from the data dictionary built in coordinator.py
         return self.coordinator.data.get(self.entity_description.key)
+
+
+# A total_increasing counter may come back a little lower (float32 noise, or
+# EPS output energy drifting down while the EPS output is not used). The
+# validator keeps the last value while running, but right after a restart it
+# does not know the value Home Assistant recorded before. Lower values within
+# 10 % hold the last value; a larger drop (a reset) passes through. Same 10 %
+# as the validator and Home Assistant's own reset detection.
+TOTAL_RESET_RATIO = 0.9
+
+
+def small_dip(previous, current) -> bool:
+    """True when current is below previous, but by less than a reset."""
+    if not (isinstance(previous, (int, float)) and isinstance(current, (int, float))):
+        return False
+    return TOTAL_RESET_RATIO * previous <= current < previous
+
+
+class PylontechTotalSensor(PylontechSensor, RestoreSensor):
+    """Total-increasing counter that never shows a small dip.
+
+    The last value is restored at startup, so a value just below the one
+    Home Assistant recorded before the restart is held as well.
+    """
+
+    _last_total = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_sensor_data()
+        try:
+            value = float(getattr(last, "native_value", None))
+        except (TypeError, ValueError):
+            return  # nothing restored (first start) or not a number
+        if math.isfinite(value):
+            self._last_total = value
+
+    @property
+    def native_value(self):
+        value = (self.coordinator.data or {}).get(self.entity_description.key)
+        if value is None:
+            return None
+        if small_dip(self._last_total, value):
+            return self._last_total
+        self._last_total = value
+        return value
 
 
 class PylontechLoadPhaseSensor(PylontechSensor):

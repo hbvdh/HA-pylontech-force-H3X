@@ -540,6 +540,29 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await self.poll()).get("total_battery_charge"))
         self.assertEqual((await self.poll())["total_battery_charge"], 0)
 
+    async def test_counter_drifting_down_stays_known_at_its_last_value(self):
+        # Seen live: EPS output energy drifted down by 10 Wh in 16 h while the
+        # EPS output was not used; the sensor was unknown all that time.
+        put_float(self.blocks[30156], 24, 159.2734375)
+        await self.poll()
+        first = (await self.poll())["eps_output_energy"]
+        for value in (159.273330688477, 159.27, 159.263412475586):
+            put_float(self.blocks[30156], 24, value)
+            self.assertAlmostEqual((await self.poll())["eps_output_energy"], first, places=6)
+        put_float(self.blocks[30156], 24, 159.3)      # rises again: shown
+        self.assertAlmostEqual((await self.poll())["eps_output_energy"], 159.3, places=3)
+
+    async def test_counter_drifting_down_is_confirmed_at_startup(self):
+        # Seen live after a restart: every sample a bit lower than the one
+        # before, so the startup value was never confirmed (unknown 11 min).
+        values = (159.263412475586, 159.2633, 159.26329, 159.2632)
+        put_float(self.blocks[30156], 24, values[0])
+        self.assertIsNone((await self.poll()).get("eps_output_energy"))
+        for value in values[1:]:
+            put_float(self.blocks[30156], 24, value)
+            self.assertAlmostEqual(
+                (await self.poll())["eps_output_energy"], values[0], places=4)
+
     async def test_counter_gap_uses_elapsed_time_since_last_valid_value(self):
         await self.poll()
         await self.poll()
@@ -589,7 +612,9 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         await self.poll()
         for value in (2025.50854492188, 2025.50854492188, 2025.515):
             put_float(self.blocks[30156], 0, value)
-            self.assertIsNone((await self.poll()).get("total_grid_import"))
+            # small dip: the last accepted value stays, the sensor stays known
+            self.assertAlmostEqual(
+                (await self.poll())["total_grid_import"], 2025.52001953125, places=6)
         put_float(self.blocks[30156], 0, 2025.53)
         self.assertAlmostEqual((await self.poll())["total_grid_import"], 2025.53, places=3)
 
