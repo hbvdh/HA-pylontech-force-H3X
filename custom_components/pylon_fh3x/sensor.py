@@ -1,5 +1,8 @@
 """Sensor platform for Pylontech Force H3X."""
+import math
+
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -702,9 +705,15 @@ async def async_setup_entry(
         descriptions += EPS_CURRENT_SENSOR_TYPES
     if getattr(coordinator, "bms_system_enabled", False):
         descriptions += BMS_SYSTEM_SENSOR_TYPES
+    def sensor_class(description):
+        if description.key in LOAD_PHASE_KEYS:
+            return PylontechLoadPhaseSensor
+        if getattr(description, "state_class", None) == SensorStateClass.TOTAL_INCREASING:
+            return PylontechTotalSensor
+        return PylontechSensor
+
     entities = [
-        (PylontechLoadPhaseSensor if description.key in LOAD_PHASE_KEYS
-         else PylontechSensor)(coordinator, description, entry)
+        sensor_class(description)(coordinator, description, entry)
         for description in descriptions
     ]
     entities.append(
@@ -768,6 +777,54 @@ class PylontechSensor(CoordinatorEntity, SensorEntity):
         """Return the state of the sensor."""
         # Value from the data dictionary built in coordinator.py
         return self.coordinator.data.get(self.entity_description.key)
+
+
+# A total_increasing counter may dip by a few float32 steps (seen live: EPS
+# output energy 159.273346 -> 159.273331 kWh, one float32 step, right after a
+# restart, when the validator does not know the last value yet). Home
+# Assistant then warns that the state is not strictly increasing. Dips up to
+# this size hold the last value; larger drops (a reset) pass through.
+TOTAL_DIP_TOLERANCE_KWH = 0.001
+TOTAL_DIP_FLOAT32_STEPS = 4
+
+
+def tiny_dip(previous, current) -> bool:
+    """True when current is a little below previous (float32 noise, no reset)."""
+    if not (isinstance(previous, (int, float)) and isinstance(current, (int, float))):
+        return False
+    step = 2 ** (math.frexp(max(abs(previous), abs(current)))[1] - 24)
+    tolerance = max(TOTAL_DIP_TOLERANCE_KWH, TOTAL_DIP_FLOAT32_STEPS * step)
+    return previous - tolerance <= current < previous
+
+
+class PylontechTotalSensor(PylontechSensor, RestoreSensor):
+    """Total-increasing counter that never shows a tiny dip.
+
+    The last value is restored at startup, so a value just below the one
+    Home Assistant recorded before the restart is held as well.
+    """
+
+    _last_total = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_sensor_data()
+        try:
+            value = float(getattr(last, "native_value", None))
+        except (TypeError, ValueError):
+            return  # nothing restored (first start) or not a number
+        if math.isfinite(value):
+            self._last_total = value
+
+    @property
+    def native_value(self):
+        value = (self.coordinator.data or {}).get(self.entity_description.key)
+        if value is None:
+            return None
+        if tiny_dip(self._last_total, value):
+            return self._last_total
+        self._last_total = value
+        return value
 
 
 class PylontechLoadPhaseSensor(PylontechSensor):

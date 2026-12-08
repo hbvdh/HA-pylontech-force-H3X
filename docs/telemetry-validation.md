@@ -159,3 +159,9 @@ The power factor register (30106) is not used: the Pylontech cloud portal showed
 
 No phase values are published when the AC total or any phase voltage/current is missing, or when the values contradict each other: more active power than voltage × current allows (tolerance 5 % + 30 W per phase, for the 0.1 A resolution; this also covers no current on any phase with more than the tolerance), or a single-phase model with more than one live phase.
 
+
+## Energy counters after a restart
+
+The validator only knows the counter values it has seen since Home Assistant started. The H3X reports its lifetime counters as float32, which can come back one or two float32 steps lower (seen live: EPS output energy 159.273346 → 159.273331 kWh). Right after a restart such a value could be accepted while Home Assistant had recorded the slightly higher value before the restart, and Home Assistant then warned that a `total_increasing` sensor was not strictly increasing.
+
+The counter sensors therefore restore their last value at startup and hold it when a new value is only a little lower: up to 4 float32 steps or 0.001 kWh, whichever is larger. A larger drop, such as a daily counter starting again at midnight, passes through as a reset.
