@@ -36,6 +36,7 @@ from .alarms import (
 )
 from .device import device_info, unique_id_base
 from .const import DOMAIN, GRID_PROFILE_PREFIX
+from .period_energy import PERIOD_COUNTERS
 
 # All sensors are defined here. Each 'key' must match exactly the key
 # coordinator.py uses in the data dictionary.
@@ -684,6 +685,16 @@ BMS_CELL_TEMPERATURES_SENSOR = SensorEntityDescription(
 LOAD_PHASE_KEYS = ("load_power_r", "load_power_s", "load_power_t")
 
 
+PERIOD_COUNTER_NAMES = {
+    "pv_total_energy": ("PV Energy", "mdi:solar-power"),
+    "total_grid_import": ("Grid Import", "mdi:transmission-tower-export"),
+    "total_grid_export": ("Grid Export", "mdi:transmission-tower-import"),
+    "total_battery_charge": ("Battery Charge", "mdi:battery-arrow-up"),
+    "total_battery_discharge": ("Battery Discharge", "mdi:battery-arrow-down"),
+    "third_party_meter_energy": ("Third Party Meter Energy", "mdi:meter-electric"),
+}
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -715,6 +726,11 @@ async def async_setup_entry(
     entities = [
         sensor_class(description)(coordinator, description, entry)
         for description in descriptions
+    ]
+    entities += [
+        PylontechPeriodEnergySensor(coordinator, counter, period, entry)
+        for counter in PERIOD_COUNTERS
+        for period in ("today", "this_month")
     ]
     entities.append(
         PylontechFirmwareStateSensor(coordinator, FIRMWARE_UPDATE_STATE_SENSOR, entry)
@@ -823,6 +839,35 @@ class PylontechTotalSensor(PylontechSensor, RestoreSensor):
             return self._last_total
         self._last_total = value
         return value
+
+
+class PylontechPeriodEnergySensor(PylontechSensor):
+    """Energy of one lifetime counter since the start of the day or month."""
+
+    def __init__(self, coordinator, counter: str, period: str, entry) -> None:
+        name, icon = PERIOD_COUNTER_NAMES[counter]
+        super().__init__(
+            coordinator,
+            SensorEntityDescription(
+                key=f"{PERIOD_COUNTERS[counter]}_{period}",
+                name=f"{name} {'Today' if period == 'today' else 'This Month'}",
+                icon=icon,
+                native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+                device_class=SensorDeviceClass.ENERGY,
+                # total with last_reset: a new period can never be mistaken
+                # for a dip, also when the previous one ended near zero.
+                state_class=SensorStateClass.TOTAL,
+                suggested_display_precision=2,
+            ),
+            entry,
+        )
+        self._counter = counter
+        self._period = period
+
+    @property
+    def last_reset(self):
+        """Moment from which this period is counted."""
+        return self.coordinator.period_energy.since(self._counter, self._period)
 
 
 class PylontechLoadPhaseSensor(PylontechSensor):

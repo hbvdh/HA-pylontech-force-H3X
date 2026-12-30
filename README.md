@@ -71,6 +71,18 @@ If you want to use **Charge/Discharge Power Ref** to force the battery to charge
 
 ---
 
+## 📊 Energy per day and per month
+
+Six counters, each per day and per month: PV Energy, Grid Import, Grid Export, Battery Charge, Battery Discharge and Third Party Meter Energy, for example `Grid Import Today` and `Grid Import This Month`.
+
+The H3X itself only has lifetime totals. The integration stores the total at the start of each day and month and shows the difference. A restart or crash during the day loses nothing, because the totals keep counting in the H3X.
+
+* The first day and month start counting when you install this version.
+* If Home Assistant is off at midnight, the new day starts at the first reading after that. The energy used in between is not in either day; the month is still right, except in the night that a new month begins.
+* The `last_reset` attribute shows from which moment a value is counted.
+
+---
+
 ## 📅 EMS Charge/Discharge Schedules
 
 The H3X has four charge/discharge schedules. Home Assistant can switch them on or off and change their content, as the Pylontech app does under Device → Setting → Energy Management → Charge/Discharge Time Control. Both work on the same settings in the H3X. Home Assistant reads the content every 5 minutes. The app can take a few minutes to show a change made in Home Assistant; reopen the schedule in the app before you save anything there, so that you do not save old values.
