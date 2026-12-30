@@ -143,11 +143,11 @@ Read every poll unless stated otherwise.
 | 40904 | U16 | | read | EPS (backup) output enabled |
 | 40907 | U16 | | read/write | EMS mode, see below |
 | 40908, 40914, 40920, 40926 | U16 | | read/write | Enable of time slot 1, 2, 3, 4 |
-| 40909 + 6·(n−1) | U16 | hour·256 + minute | read (every 5 min) | Time slot n start (n = 1–4) |
-| 40910 + 6·(n−1) | U16 | hour·256 + minute | read (every 5 min) | Time slot n end |
-| 40911 + 6·(n−1) | U16 | | read (every 5 min) | Time slot n mode: 0 = charge, 1 = discharge |
-| 40912 + 6·(n−1) | U16 | 0.1 % | read (every 5 min) | Time slot n power (1000 = 100 %) |
-| 40913 + 6·(n−1) | U16 | bit mask | read (every 5 min) | Time slot n weekdays: bit 0 = Sunday … bit 6 = Saturday |
+| 40909 + 6·(n−1) | U16 | hour·256 + minute | read (every 5 min)/write | Time slot n start (n = 1–4) |
+| 40910 + 6·(n−1) | U16 | hour·256 + minute | read (every 5 min)/write | Time slot n end |
+| 40911 + 6·(n−1) | U16 | | read (every 5 min)/write | Time slot n mode: 0 = charge, 1 = discharge |
+| 40912 + 6·(n−1) | U16 | 0.1 % | read (every 5 min)/write | Time slot n power (1000 = 100 %) |
+| 40913 + 6·(n−1) | U16 | bit mask | read (every 5 min)/write | Time slot n weekdays: bit 0 = Sunday … bit 6 = Saturday |
 | 40937 | U32 | W | read (every 5 min) | Grid import power limit; shown only, never written |
 
 EMS mode values:

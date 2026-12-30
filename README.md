@@ -16,7 +16,7 @@ A native, UI-configurable Home Assistant custom integration for the **Pylontech 
 
 - **UI setup:** add the inverter from the Home Assistant integrations page. No YAML.
 - **Efficient polling:** reads the inverter (slave 2) and the BMS (slave 1) every 5 seconds in a few optimised, spaced blocks to prevent Modbus timeouts. Less urgent data is read every few minutes or hourly; see [optional reads](docs/optional-reads.md).
-- **Controls:** set the EMS mode, charge/discharge power and SOC limits, and switch the charge/discharge schedules on or off.
+- **Controls:** set the EMS mode, charge/discharge power and SOC limits, and switch the charge/discharge schedules on or off or change them.
 - **Verified writes:** every write is read back from the inverter. If the H3X does not confirm it, Home Assistant shows an error instead of a value that was never applied. A write that has started always runs to the end, even when the automation that sent it is cancelled.
 - **One device:** all sensors and controls are grouped under a single device, with model, serial number and firmware versions on the device page.
 - **Energy Dashboard ready:** energy and power sensors have the correct `state_class` and `device_class`.
@@ -33,7 +33,7 @@ This integration pulls comprehensive data from both the Inverter and the interna
 * **EMS Mode Selector:** Switch between modes like `Self-Consumption`, `Back up mode`, and `User mode`. `Dynamic mode` (the Pylontech app's Intelligent Dynamic tariff mode, not in the Modbus document) (raw value 262 = 0x0106) is shown but can only be switched on in the app. The raw register value is available as the `raw_value` attribute; an unknown value is logged once as a warning.
 * **Charge/Discharge Power Ref:** Set the exact percentage (-100% to 100%) for battery charging or discharging.
 * **SOC Limits:** Sliders for setting the `Charge Limit SOC` and `Discharge Limit SOC (EPS)`.
-* **Period Schedules:** Turn your pre-programmed Charging Schedules ON/OFF
+* **Period Schedules:** Turn your charge/discharge schedules ON/OFF, and change their times, days, mode and power
 
 **📡 Read-Only Sensors:**
 * **🌞 Solar (PV):** Voltage, Current, and Power for PV1, PV2, and PV3, plus Total PV Energy.
@@ -73,32 +73,27 @@ If you want to use **Charge/Discharge Power Ref** to force the battery to charge
 
 ## 📅 EMS Charge/Discharge Schedules
 
-If you have configured Charge/Discharge period schedules (up to 4 of them) in the Pylontech app, you can enable or disable those schedules directly from Home Assistant.
+The H3X has four charge/discharge schedules. Home Assistant can switch them on or off and change their content, as the Pylontech app does under Device → Setting → Energy Management → Charge/Discharge Time Control. Both work on the same settings in the H3X. Home Assistant reads the content every 5 minutes. The app can take a few minutes to show a change made in Home Assistant; reopen the schedule in the app before you save anything there, so that you do not save old values.
 
-Each schedule switch also shows the schedule's content as attributes: `start`, `end`, `mode` (charge or discharge), `power_percent` and `weekdays`. The content is read every 5 minutes; editing it is only possible in the app for now.
+### Switching a schedule on or off
+Each schedule has a switch, available by default: `switch.pylontech_force_h3x_period_1` to `_4`. The switch shows the content of the schedule as attributes: `start`, `end`, `mode` (charge or discharge), `power_percent` and `weekdays`.
 
-### 📱 Where to configure schedules
+### Changing a schedule
+These entities are **disabled by default**. Enable the ones you need on the device page of the integration. For each period:
 
-Schedules must be configured in the Pylontech app:
+| Entity | Type | Value |
+| --- | --- | --- |
+| Period 1 Start, Period 1 End | time | whole minutes; an end before the start runs past midnight |
+| Period 1 Mode | select | Charge or Discharge |
+| Period 1 Power | number | 0-100 % |
+| Period 1 Monday ... Period 1 Sunday | switch | the days on which the schedule is active |
 
-* Device → Setting → Energy Management → Charge/Discharge Time Control
+Every change is written to the H3X at once. To change several fields, switch the schedule off first, change it, and then switch it on again.
 
-Configure each period as needed (time of day, days of week, etc), click Save, then use Home Assistant to activate or deactivate them.
+### Schedules that are on must not overlap
+Home Assistant reads all four schedules from the H3X before each change, and refuses a change that would make two schedules that are switched on overlap. The error names the other schedule. A schedule that is off can have any content; it is checked when you switch it on.
 
-### ⚙️ How it works
-Each schedule appears in Home Assistant as below, and can be turned ON or OFF as required
-* switch.pylontech_force_h3x_period_1
-* switch.pylontech_force_h3x_period_2
-* switch.pylontech_force_h3x_period_3
-* switch.pylontech_force_h3x_period_4
-
-### ⚠️ Important Note - No overlap allowed
-Active schedule timings must not overlap. Overlapping periods may fail to activate or behave unpredictably.
-Recommended approach: use clean boundaries between periods. For example:
-* Period 1: 07:00 → 10:59
-* Period 2: 11:00 → 16:59
-
-App remains the source of truth, and all schedule details must be configured in the app first.
+A period may start at the minute another one ends, for example 07:00-11:00 and 11:00-17:00. The check does not apply to changes made in the app. If the schedules cannot be read, the on/off switches still work without the check, and a warning is logged.
 
 ---
 

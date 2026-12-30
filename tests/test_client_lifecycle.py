@@ -35,7 +35,7 @@ def load():
     modules["homeassistant.config_entries"].ConfigEntry = object
     modules["homeassistant.const"].Platform = SimpleNamespace(
         SENSOR="sensor", BINARY_SENSOR="binary_sensor", NUMBER="number",
-        SELECT="select", SWITCH="switch",
+        SELECT="select", SWITCH="switch", TIME="time",
     )
     modules["homeassistant.core"].HomeAssistant = object
     framework = modules["homeassistant.helpers.update_coordinator"]
