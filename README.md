@@ -157,6 +157,8 @@ The register map used is in [docs/modbus-protocol.md](docs/modbus-protocol.md).
 
 Logs are under **Settings > System > Logs**. For more detail, open the integration and choose **Enable debug logging**.
 
+**Diagnostics download:** open the integration, choose **⋮ → Download diagnostics**. The file shows the connection state, the state of every optional block, the serial number check, the current values and the last 20 rejected values and last 20 other warnings. The IP address and all serial numbers are left out, also inside the log messages. Nothing extra is read from the H3X for it. Check the file before you share it.
+
 Common issues:
 - **`Connection refused` / `Unable to connect to H3X`:** another device or script is already connected to the inverter's Modbus port, or the dongle is offline. The integration keeps trying and resumes by itself.
 - **Timeouts:** poor Wi-Fi signal to the inverter dongle. A LAN connection is more reliable.

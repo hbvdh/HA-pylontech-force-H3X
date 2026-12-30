@@ -4,6 +4,7 @@ import logging
 import math
 import struct
 import time
+from collections import deque
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -22,6 +23,41 @@ from .validation import TelemetryValidator, VALUE_RANGES
 from .telemetry_guard import TelemetryTransitionGuard
 
 _LOGGER = logging.getLogger(__name__)
+
+# How many recent warnings of each kind the diagnostics download shows.
+RECENT_WARNINGS = 20
+
+
+class RecentWarnings(logging.Handler):
+    """Keep the last warnings of this integration for the diagnostics download.
+
+    Attached to the integration's package logger while the entry is loaded.
+    Rejected measurement values (validation) and everything else (Modbus
+    reads and writes, optional blocks, serial number check) are kept apart,
+    each limited to RECENT_WARNINGS entries. Nothing is written anywhere.
+    """
+
+    def __init__(self, maxlen: int = RECENT_WARNINGS) -> None:
+        super().__init__(level=logging.WARNING)
+        self.rejected_values: deque = deque(maxlen=maxlen)
+        self.other: deque = deque(maxlen=maxlen)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            entry = {
+                "time": datetime.fromtimestamp(record.created).astimezone().isoformat(
+                    timespec="seconds"
+                ),
+                "level": record.levelname,
+                "source": record.name.rsplit(".", 1)[-1],
+                "message": record.getMessage(),
+            }
+        except Exception:  # a broken log call must never break the integration
+            return
+        if record.name.endswith(".validation"):
+            self.rejected_values.append(entry)
+        else:
+            self.other.append(entry)
 
 # Retry-only thresholds, not hard limits for larger installations.
 GRID_CURRENT_JUMP_RETRY_A = 50.0
@@ -637,6 +673,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._cell_published: dict[int, tuple[float, set]] = {}
         # Serial number check; __init__.py fills in the stored serial number.
         self.identity_guard = IdentityGuard()
+        # Recent warnings for the diagnostics download (see RecentWarnings).
+        self.recent_warnings = RecentWarnings()
 
         super().__init__(
             hass,

@@ -39,10 +39,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.config_entry_ref = entry
     # Serial number learned earlier; checked against the device that answers.
     coordinator.identity_guard.expected = entry.data.get(CONF_SERIAL)
+    # Keep the last warnings for the diagnostics download while loaded,
+    # including those of the first refresh.
+    package_logger = logging.getLogger(__package__)
+    package_logger.addHandler(coordinator.recent_warnings)
 
     try:
         await coordinator.async_config_entry_first_refresh()
     except BaseException:
+        package_logger.removeHandler(coordinator.recent_warnings)
         # Setup failed or was cancelled: Home Assistant retries with a new
         # coordinator, so this connection must not stay open in the meantime.
         coordinator.close_client()
@@ -50,8 +55,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     
     hass.data[DOMAIN][entry.entry_id] = coordinator
+    entry.async_on_unload(
+        lambda: package_logger.removeHandler(coordinator.recent_warnings)
+    )
 
-    
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Reload when the options (Configure) change.
