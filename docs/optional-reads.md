@@ -11,6 +11,7 @@ Each block has its own interval at the top of `coordinator.py` (0 = off):
 | Device information (model, serial number, firmware) | `READ_IDENTITY`, `READ_DEVICE_INFO_EXT`, `READ_BMS_DEVICE_INFO` | 1 hour |
 | Fault bits | `READ_FAULT_BITS` | 5 minutes |
 | Grid import power limit (40937) | `READ_SITE_LIMIT` | 5 minutes |
+| Content of the charge/discharge schedules (40909-40931) | `READ_SCHEDULES` | 5 minutes |
 | Extended monitor block (30600: EPS current, AC-coupled PV) | `READ_MONITOR_EXT` | 5 minutes |
 | BMS summary | only with **Extended battery statistics** | 5 minutes |
 | Cell voltages and cell temperatures | only with **Extended battery statistics** | 15 minutes |
