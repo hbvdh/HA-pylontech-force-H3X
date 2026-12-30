@@ -73,7 +73,7 @@ If you want to use **Charge/Discharge Power Ref** to force the battery to charge
 
 ## 📅 EMS Charge/Discharge Schedules
 
-The H3X has four charge/discharge schedules. Home Assistant can switch them on or off and change their content, as the Pylontech app does under Device → Setting → Energy Management → Charge/Discharge Time Control. Both work on the same settings in the H3X, so a change in one shows up in the other. Home Assistant reads the content every 5 minutes.
+The H3X has four charge/discharge schedules. Home Assistant can switch them on or off and change their content, as the Pylontech app does under Device → Setting → Energy Management → Charge/Discharge Time Control. Both work on the same settings in the H3X. Home Assistant reads the content every 5 minutes. The app can take a few minutes to show a change made in Home Assistant; reopen the schedule in the app before you save anything there, so that you do not save old values.
 
 ### Switching a schedule on or off
 Each schedule has a switch, available by default: `switch.pylontech_force_h3x_period_1` to `_4`. The switch shows the content of the schedule as attributes: `start`, `end`, `mode` (charge or discharge), `power_percent` and `weekdays`.
