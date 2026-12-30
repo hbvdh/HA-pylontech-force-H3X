@@ -117,6 +117,10 @@ READ_BMS_DEVICE_INFO = 3600    # 0x1000/31 (BMS, slave 1) BMS main / HMI version
 # 30100 block; these bits only tell which fault, so 5 minutes is enough.
 READ_FAULT_BITS = 300          # 30148/5   fault bits, warning bits, fw update state
 READ_SITE_LIMIT = 300          # 40937/2   grid import power limit
+# Content of the four charge/discharge schedules (start, end, charge or
+# discharge, power, weekdays). The on/off state of each schedule comes every
+# 5 s with the 40901 block; the content only changes when someone edits it.
+READ_SCHEDULES = 300           # 40909/23  schedule 1-4 details
 
 # PCS extended monitor block (newer firmware, not in protocol V1.2; register
 # map from the Pylontech Research integration). Read from the start of the
@@ -174,6 +178,9 @@ DEVICE_INFO_EXT_BLOCK = (30036, 43, 2)
 BMS_DEVICE_INFO_BLOCK = (0x1000, 31, 1)
 FAULT_BITS_BLOCK = (30148, 5, 2)
 SITE_LIMIT_BLOCK = (40937, 2, 2)
+# Registers 40909-40931: per schedule start, end, mode, power, weekdays,
+# with the on/off register of the next schedule in between (read with 40901).
+SCHEDULE_BLOCK = (40909, 23, 2)
 MONITOR_EXT_BLOCK = (30600, 60, 2)
 BMS_SYSTEM_BLOCK = (0x1100, 79, 1)
 GRID_PROFILE_BLOCKS = (
@@ -234,6 +241,7 @@ def block_interval(block) -> int:
         BMS_DEVICE_INFO_BLOCK[0]: "READ_BMS_DEVICE_INFO",
         FAULT_BITS_BLOCK[0]: "READ_FAULT_BITS",
         SITE_LIMIT_BLOCK[0]: "READ_SITE_LIMIT",
+        SCHEDULE_BLOCK[0]: "READ_SCHEDULES",
         MONITOR_EXT_BLOCK[0]: "READ_MONITOR_EXT",
         BMS_SYSTEM_BLOCK[0]: "READ_BMS_SYSTEM",
         BMS_CELL_VOLTAGES_ADDRESS: "READ_BMS_CELL_VOLTAGES",
@@ -567,6 +575,41 @@ def decode_grid_profile(block):
 def decode_exception_codes(regs):
     """PCS 30872-30881: the last ten exception codes (0 = empty)."""
     return {"exception_codes": list(regs)}
+
+
+# Weekday bits of a schedule: bit 0 = Sunday ... bit 6 = Saturday.
+SCHEDULE_WEEKDAY_BITS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+SCHEDULE_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def _schedule_clock(register):
+    """HH:MM from a schedule time register (hour in the high byte), or None."""
+    hour, minute = register >> 8, register & 0xFF
+    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
+
+
+def decode_schedules(regs):
+    """PCS 40909-40931: content of the four charge/discharge schedules.
+
+    Layout per schedule (from the Pylontech Research integration, MIT, and
+    checked against this H3X): start, end, mode (0 charge, 1 discharge),
+    power (0.1 %), weekday mask; then the on/off register of the next one.
+    A field with an impossible raw value is None instead of a made-up value.
+    """
+    values = {}
+    for n in range(1, 5):
+        base = (n - 1) * 6
+        start, end, mode, power, days = regs[base:base + 5]
+        values[f"period_{n}_start"] = _schedule_clock(start)
+        values[f"period_{n}_end"] = _schedule_clock(end)
+        values[f"period_{n}_mode"] = {0: "charge", 1: "discharge"}.get(mode)
+        values[f"period_{n}_power"] = round(power * 0.1, 1) if power <= 1000 else None
+        values[f"period_{n}_weekdays"] = (
+            [day for day in SCHEDULE_WEEKDAYS
+             if days & (1 << SCHEDULE_WEEKDAY_BITS.index(day))]
+            if days <= 0x7F else None
+        )
+    return values
 
 
 def decode_site_limit(regs):
@@ -1710,6 +1753,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     (FAULT_BITS_BLOCK, decode_fault_bits),
                     (MONITOR_EXT_BLOCK, decode_monitor_ext),
                     (SITE_LIMIT_BLOCK, decode_site_limit),
+                    (SCHEDULE_BLOCK, decode_schedules),
                     (EXCEPTION_CODES_BLOCK, decode_exception_codes),
                     (CLOCK_BLOCK, self._decode_clock),
                     *((b, decode_grid_profile(b)) for b in GRID_PROFILE_BLOCKS),

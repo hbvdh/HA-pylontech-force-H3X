@@ -75,7 +75,7 @@ If you want to use **Charge/Discharge Power Ref** to force the battery to charge
 
 If you have configured Charge/Discharge period schedules (up to 4 of them) in the Pylontech app, you can enable or disable those schedules directly from Home Assistant.
 
-⚠️ This integration can currently only toggle schedules on/off — it cannot view or edit the schedule contents (times, days, power settings).
+Each schedule switch also shows the schedule's content as attributes: `start`, `end`, `mode` (charge or discharge), `power_percent` and `weekdays`. The content is read every 5 minutes; editing it is only possible in the app for now.
 
 ### 📱 Where to configure schedules
 

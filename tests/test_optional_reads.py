@@ -24,11 +24,12 @@ TEST_INTERVALS = {
     "READ_BMS_SYSTEM": 30,
     "READ_BMS_CELL_VOLTAGES": 30, "READ_BMS_CELL_TEMPERATURES": 30,
     "READ_GRID_PROFILE": 3600, "READ_EXCEPTION_CODES": 30, "READ_CLOCK": 3600,
+    "READ_SCHEDULES": 30,
 }
 POLLS_PER_SLOW_READ = 6  # 6 polls x 5 s = 30 s
 OPTIONAL_ADDRESSES = (
     30010, 30036, 0x1000, 30148, 30600, 40937, 0x1100, 0x1500, 0x1800,
-    30872, 40932, 40300, 40310, 40356, 40408, 40432,
+    30872, 40932, 40300, 40310, 40356, 40408, 40432, 40909,
 )
 CELL_ADDRESSES = (0x1500, 0x1800)
 
@@ -84,6 +85,7 @@ def optional_blocks():
     temps[4], temps[60] = 197, 0xFFF6   # 19.7 degC, cell 61 at -1.0 degC
     blocks[0x1800] = temps
     blocks[40937] = [0, 7000]
+    blocks[40909] = [0x0800, 0x0900, 1, 1000, 0x7F, 0] * 3 + [0x0800, 0x0900, 1, 1000, 0x7F]
     ext[9] = 5                       # 30045 grid standard NL EN 50549-1
     blocks[30872] = [40, 108] * 5    # exception codes, as seen live
     blocks[40932] = [2026, (12 << 8) | 7, (23 << 8) | 50, (30 << 8) | 1]

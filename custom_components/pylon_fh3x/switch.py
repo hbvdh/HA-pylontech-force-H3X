@@ -93,6 +93,25 @@ class PylontechSwitch(CoordinatorEntity, SwitchEntity):
         self._attr_device_info = device_info(coordinator, entry)
 
     @property
+    def extra_state_attributes(self) -> dict | None:
+        """Content of a charge/discharge schedule, read every few minutes."""
+        key = self.entity_description.key
+        if not key.startswith("period_"):
+            return None
+        data = self.coordinator.data or {}
+        attributes = {
+            name: data.get(f"{key}_{field}")
+            for name, field in (
+                ("start", "start"),
+                ("end", "end"),
+                ("mode", "mode"),
+                ("power_percent", "power"),
+                ("weekdays", "weekdays"),
+            )
+        }
+        return attributes if any(v is not None for v in attributes.values()) else None
+
+    @property
     def is_on(self) -> bool | None:
         """Return true if the switch is on."""
         value = self.coordinator.data.get(self.entity_description.key)
