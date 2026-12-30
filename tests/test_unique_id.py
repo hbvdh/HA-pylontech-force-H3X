@@ -83,7 +83,7 @@ class UniqueIdBaseTests(unittest.TestCase):
 
     def test_no_platform_builds_ids_from_the_host_directly(self):
         source = Path(__file__).resolve().parents[1] / "custom_components" / "pylon_fh3x"
-        for name in ("sensor", "binary_sensor", "number", "select", "switch"):
+        for name in ("sensor", "binary_sensor", "number", "select", "switch", "time"):
             text = (source / f"{name}.py").read_text()
             self.assertNotIn("entry.data['host']", text, name)
             self.assertIn("unique_id_base(entry)", text, name)

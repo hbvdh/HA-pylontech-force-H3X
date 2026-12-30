@@ -19,6 +19,10 @@ from .const import (
 )
 from . import identity
 from .identity import IdentityGuard
+from .schedules import (
+    SCHEDULE_FULL_BLOCK, decode_schedules, encode_field, schedule_conflict,
+    schedule_register,
+)
 from .validation import TelemetryValidator, VALUE_RANGES
 from .telemetry_guard import TelemetryTransitionGuard
 
@@ -577,41 +581,6 @@ def decode_exception_codes(regs):
     return {"exception_codes": list(regs)}
 
 
-# Weekday bits of a schedule: bit 0 = Sunday ... bit 6 = Saturday.
-SCHEDULE_WEEKDAY_BITS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
-SCHEDULE_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-
-
-def _schedule_clock(register):
-    """HH:MM from a schedule time register (hour in the high byte), or None."""
-    hour, minute = register >> 8, register & 0xFF
-    return f"{hour:02d}:{minute:02d}" if hour < 24 and minute < 60 else None
-
-
-def decode_schedules(regs):
-    """PCS 40909-40931: content of the four charge/discharge schedules.
-
-    Layout per schedule (from the Pylontech Research integration, MIT, and
-    checked against this H3X): start, end, mode (0 charge, 1 discharge),
-    power (0.1 %), weekday mask; then the on/off register of the next one.
-    A field with an impossible raw value is None instead of a made-up value.
-    """
-    values = {}
-    for n in range(1, 5):
-        base = (n - 1) * 6
-        start, end, mode, power, days = regs[base:base + 5]
-        values[f"period_{n}_start"] = _schedule_clock(start)
-        values[f"period_{n}_end"] = _schedule_clock(end)
-        values[f"period_{n}_mode"] = {0: "charge", 1: "discharge"}.get(mode)
-        values[f"period_{n}_power"] = round(power * 0.1, 1) if power <= 1000 else None
-        values[f"period_{n}_weekdays"] = (
-            [day for day in SCHEDULE_WEEKDAYS
-             if days & (1 << SCHEDULE_WEEKDAY_BITS.index(day))]
-            if days <= 0x7F else None
-        )
-    return values
-
-
 def decode_site_limit(regs):
     """PCS 40937-40938: grid import power limit (U32, W)."""
     return {"grid_import_power_limit": (regs[0] << 16) | regs[1]}
@@ -686,6 +655,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
         # Writes run in their own task so a cancelled caller cannot break off
         # a Modbus transaction halfway (see _run_write).
         self._write_tasks: set[asyncio.Task] = set()
+        # One schedule change at a time: each one reads all schedules first.
+        self._schedule_lock = asyncio.Lock()
         self._last_modbus_slave = None
         self._last_valid_grid_currents = {}
         # Off by default: the combined read caused errors on a live system.
@@ -1995,6 +1966,77 @@ class PylontechCoordinator(DataUpdateCoordinator):
     async def async_write_register_32bit(self, address: int, value: int, slave: int = 2) -> bool:
         """Write a 32-bit signed value as two consecutive registers."""
         return await self._run_write(self._write_register_32bit(address, value, slave))
+
+    async def async_write_schedule(self, number: int, field: str, value) -> str | None:
+        """Change one field of a charge/discharge schedule.
+
+        Returns None when the H3X confirmed it, otherwise the error text for
+        the user. The change is refused when it would make two schedules that
+        are switched on overlap.
+        """
+        return await self._run_write(self._write_schedule(number, field, value))
+
+    async def _write_schedule(self, number: int, field: str, value) -> str | None:
+        """Read all schedules, check the change, write one register."""
+        address = schedule_register(number, field)
+        if self._write_refused(address):
+            return self.write_failure_message("Not sent.")
+        async with self._schedule_lock:
+            # Never decide on cached values: the app may have changed them, and
+            # a weekday is one bit in a register shared by all seven days.
+            regs = None
+            if SCHEDULE_BLOCK[0] not in self._optional_disabled:
+                regs = await self.safe_read(*SCHEDULE_FULL_BLOCK)
+            index = address - SCHEDULE_FULL_BLOCK[0]
+            if regs is None:
+                if field != "enabled":
+                    return (
+                        f"Not sent: the current content of the schedules could "
+                        f"not be read (period {number}). Try again in a moment."
+                    )
+                # Switching a schedule on or off worked before its content
+                # could be read, so it keeps working without the check.
+                _LOGGER.warning(
+                    "Schedules could not be read; switching period %s without "
+                    "checking for overlap", number,
+                )
+                raw = encode_field(field, value, 0)
+            else:
+                raw = encode_field(field, value, regs[index])
+                changed = list(regs)
+                changed[index] = raw
+                # Mode and power cannot create an overlap, so an overlap that
+                # was made in the app does not block changing those.
+                conflict = None
+                if field not in ("mode", "power"):
+                    conflict = schedule_conflict(changed, number)
+                if conflict:
+                    return (
+                        f"Not sent: {conflict}. Switch one of them off first, "
+                        "or change its times or weekdays."
+                    )
+            # Let the refresh after the write read the content again.
+            self._optional_next_read[SCHEDULE_BLOCK[0]] = 0
+            if not await self._write_register(address, raw, SCHEDULE_FULL_BLOCK[2]):
+                return self.write_failure_message(
+                    f"The H3X did not confirm the change of period {number} "
+                    f"(register {address}). It may not have been applied; see "
+                    "the Home Assistant log."
+                )
+            if regs is None:
+                new_values = {f"period_{number}": raw}
+            else:
+                changed[index] = raw
+                new_values = {
+                    **decode_schedules(changed[1:]),
+                    **{f"period_{n}": changed[(n - 1) * 6] for n in range(1, 5)},
+                }
+                self._slow_values.update(decode_schedules(changed[1:]))
+            # A poll that was already running may still hold the old values.
+            self._optional_next_read[SCHEDULE_BLOCK[0]] = 0
+            if isinstance(self.data, dict):
+                self.data.update(new_values)
+            return None
 
     async def _write_register(self, address: int, value: int, slave: int = 2) -> bool:
         """Write a signed or unsigned 16-bit value to a Modbus register."""

@@ -23,6 +23,8 @@ class SelectEntityDescriptionStub:
     name: str | None = None
     icon: str | None = None
     options: list | None = None
+    entity_category: str | None = None
+    entity_registry_enabled_default: bool = True
 
 
 class CoordinatorEntityStub:
@@ -40,13 +42,15 @@ class HomeAssistantErrorStub(Exception):
 def load_select():
     modules = {name: ModuleType(name) for name in (
         "homeassistant", "homeassistant.components", "homeassistant.components.select",
-        "homeassistant.config_entries", "homeassistant.core", "homeassistant.exceptions",
+        "homeassistant.config_entries", "homeassistant.const", "homeassistant.core",
+        "homeassistant.exceptions",
         "homeassistant.helpers", "homeassistant.helpers.entity_platform",
         "homeassistant.helpers.device_registry", "homeassistant.helpers.update_coordinator", "fh3x_select_test",
     )}
     modules["homeassistant.components.select"].SelectEntity = SelectEntityStub
     modules["homeassistant.components.select"].SelectEntityDescription = SelectEntityDescriptionStub
     modules["homeassistant.config_entries"].ConfigEntry = object
+    modules["homeassistant.const"].EntityCategory = SimpleNamespace(CONFIG="config")
     modules["homeassistant.core"].HomeAssistant = object
     modules["homeassistant.core"].callback = lambda func: func
     modules["homeassistant.exceptions"].HomeAssistantError = HomeAssistantErrorStub

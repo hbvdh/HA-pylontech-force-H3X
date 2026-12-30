@@ -21,6 +21,9 @@ class DescriptionStub:
     native_max_value: float | None = None
     native_step: float | None = None
     mode: str | None = None
+    entity_category: str | None = None
+    entity_registry_enabled_default: bool = True
+
 
 class DeviceInfoStub(dict):
     """Stands in for Home Assistant's DeviceInfo (a dict on older versions)."""
@@ -50,12 +53,15 @@ def load_platform(name):
     )}
     component = modules[f"homeassistant.components.{name}"]
     component.NumberEntity = component.SwitchEntity = component.SelectEntity = object
+    component.TimeEntity = object
+    component.TimeEntityDescription = DescriptionStub
     component.NumberEntityDescription = DescriptionStub
     component.SwitchEntityDescription = DescriptionStub
     component.SelectEntityDescription = DescriptionStub
     component.NumberMode = SimpleNamespace(BOX="box", SLIDER="slider")
     modules["homeassistant.config_entries"].ConfigEntry = object
     modules["homeassistant.const"].PERCENTAGE = "%"
+    modules["homeassistant.const"].EntityCategory = SimpleNamespace(CONFIG="config")
     modules["homeassistant.core"].HomeAssistant = object
     modules["homeassistant.core"].callback = lambda func: func
     modules["homeassistant.exceptions"].HomeAssistantError = HomeAssistantErrorStub
@@ -141,7 +147,7 @@ class SwitchWriteTests(unittest.TestCase):
     def setUp(self):
         self.platform = load_platform("switch")
         self.description = next(
-            d for d in self.platform.SWITCH_TYPES if d.key == "period_1"
+            d for d in self.platform.SWITCH_TYPES if d.key == "heat_pump"
         )
 
     def _entity(self, data, success):
@@ -150,24 +156,24 @@ class SwitchWriteTests(unittest.TestCase):
         )
 
     def test_failed_turn_on_raises_and_keeps_state(self):
-        entity = self._entity({"period_1": 0}, False)
+        entity = self._entity({"heat_pump": 0}, False)
         with self.assertRaises(HomeAssistantErrorStub):
             asyncio.run(entity.async_turn_on())
-        self.assertEqual(entity.coordinator.data["period_1"], 0)
+        self.assertEqual(entity.coordinator.data["heat_pump"], 0)
         self.assertEqual(entity.state_writes, 0)
 
     def test_failed_turn_off_raises_and_keeps_state(self):
-        entity = self._entity({"period_1": 1}, False)
+        entity = self._entity({"heat_pump": 1}, False)
         with self.assertRaises(HomeAssistantErrorStub):
             asyncio.run(entity.async_turn_off())
-        self.assertEqual(entity.coordinator.data["period_1"], 1)
+        self.assertEqual(entity.coordinator.data["heat_pump"], 1)
 
     def test_confirmed_turn_on_and_off_update_state(self):
-        entity = self._entity({"period_1": 0}, True)
+        entity = self._entity({"heat_pump": 0}, True)
         asyncio.run(entity.async_turn_on())
-        self.assertEqual(entity.coordinator.data["period_1"], 1)
+        self.assertEqual(entity.coordinator.data["heat_pump"], 1)
         asyncio.run(entity.async_turn_off())
-        self.assertEqual(entity.coordinator.data["period_1"], 0)
+        self.assertEqual(entity.coordinator.data["heat_pump"], 0)
         self.assertEqual(entity.state_writes, 2)
 
 

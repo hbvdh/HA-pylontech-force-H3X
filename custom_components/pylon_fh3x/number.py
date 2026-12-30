@@ -7,7 +7,7 @@ from homeassistant.components.number import (
     NumberMode,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .device import device_info, unique_id_base
 from .const import DOMAIN
+from .schedules import SCHEDULE_NUMBERS
 
 @dataclass
 class PylontechNumberEntityDescription(NumberEntityDescription):
@@ -79,6 +80,30 @@ NUMBER_TYPES: tuple[PylontechNumberEntityDescription, ...] = (
     ),
 )
 
+@dataclass
+class SchedulePowerEntityDescription(NumberEntityDescription):
+    """Describe the power of one schedule."""
+    schedule: int = 1
+
+
+# Off by default: only useful for editing schedules from Home Assistant.
+SCHEDULE_POWER_TYPES = tuple(
+    SchedulePowerEntityDescription(
+        key=f"period_{number}_power",
+        name=f"Period {number} Power",
+        icon="mdi:lightning-bolt",
+        native_unit_of_measurement=PERCENTAGE,
+        native_min_value=0,
+        native_max_value=100,
+        native_step=1,
+        mode=NumberMode.SLIDER,
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        schedule=number,
+    )
+    for number in SCHEDULE_NUMBERS
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -91,6 +116,10 @@ async def async_setup_entry(
     entities = [
         PylontechNumber(coordinator, description, entry)
         for description in NUMBER_TYPES
+    ]
+    entities += [
+        SchedulePower(coordinator, description, entry)
+        for description in SCHEDULE_POWER_TYPES
     ]
 
     async_add_entities(entities)
@@ -155,3 +184,31 @@ class PylontechNumber(CoordinatorEntity, NumberEntity):
             )
         self.coordinator.data[self.entity_description.key] = raw_value
         self.async_write_ha_state()
+
+
+class SchedulePower(CoordinatorEntity, NumberEntity):
+    """Power of a charge/discharge schedule, in percent of rated power."""
+
+    _attr_has_entity_name = True
+    entity_description: SchedulePowerEntityDescription
+
+    def __init__(self, coordinator, description, entry: ConfigEntry) -> None:
+        """Initialize the schedule power."""
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{DOMAIN}_{unique_id_base(entry)}_{description.key}"
+        self._attr_device_info = device_info(coordinator, entry)
+
+    @property
+    def native_value(self) -> float | None:
+        """The power as last read from the H3X."""
+        return (self.coordinator.data or {}).get(self.entity_description.key)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Write a new power."""
+        error = await self.coordinator.async_write_schedule(
+            self.entity_description.schedule, "power", value
+        )
+        if error:
+            raise HomeAssistantError(error)
+        self.coordinator.async_update_listeners()

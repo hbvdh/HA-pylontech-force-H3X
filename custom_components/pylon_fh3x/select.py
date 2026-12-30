@@ -4,6 +4,7 @@ import logging
 
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -11,6 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .device import device_info, unique_id_base
 from .const import DOMAIN
+from .schedules import SCHEDULE_NUMBERS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,6 +63,31 @@ SELECT_TYPES: tuple[PylontechSelectEntityDescription, ...] = (
     ),
 )
 
+# Labels for the schedule mode, in the style of the Battery Status sensor.
+SCHEDULE_MODE_LABELS = {"charge": "Charge", "discharge": "Discharge"}
+SCHEDULE_MODE_VALUES = {label: mode for mode, label in SCHEDULE_MODE_LABELS.items()}
+
+
+@dataclass
+class ScheduleModeEntityDescription(SelectEntityDescription):
+    """Describe the mode (charge or discharge) of one schedule."""
+    schedule: int = 1
+
+
+# Off by default: only useful for editing schedules from Home Assistant.
+SCHEDULE_MODE_TYPES = tuple(
+    ScheduleModeEntityDescription(
+        key=f"period_{number}_mode",
+        name=f"Period {number} Mode",
+        icon="mdi:battery-charging",
+        options=list(SCHEDULE_MODE_VALUES),
+        entity_category=EntityCategory.CONFIG,
+        entity_registry_enabled_default=False,
+        schedule=number,
+    )
+    for number in SCHEDULE_NUMBERS
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -73,6 +100,10 @@ async def async_setup_entry(
     entities = [
         PylontechSelect(coordinator, description, entry)
         for description in SELECT_TYPES
+    ]
+    entities += [
+        ScheduleMode(coordinator, description, entry)
+        for description in SCHEDULE_MODE_TYPES
     ]
 
     async_add_entities(entities)
@@ -170,3 +201,33 @@ class PylontechSelect(CoordinatorEntity, SelectEntity):
         # Update local state immediately instead of waiting for the next poll.
         self.coordinator.data[self.entity_description.key] = str(int_value)
         self.async_write_ha_state()
+
+
+class ScheduleMode(CoordinatorEntity, SelectEntity):
+    """Whether a schedule charges or discharges the battery."""
+
+    _attr_has_entity_name = True
+    entity_description: ScheduleModeEntityDescription
+
+    def __init__(self, coordinator, description, entry: ConfigEntry) -> None:
+        """Initialize the schedule mode."""
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._attr_unique_id = f"{DOMAIN}_{unique_id_base(entry)}_{description.key}"
+        self._attr_device_info = device_info(coordinator, entry)
+
+    @property
+    def current_option(self) -> str | None:
+        """The mode as last read from the H3X."""
+        return SCHEDULE_MODE_LABELS.get(
+            (self.coordinator.data or {}).get(self.entity_description.key)
+        )
+
+    async def async_select_option(self, option: str) -> None:
+        """Write a new mode."""
+        error = await self.coordinator.async_write_schedule(
+            self.entity_description.schedule, "mode", SCHEDULE_MODE_VALUES[option]
+        )
+        if error:
+            raise HomeAssistantError(error)
+        self.coordinator.async_update_listeners()
