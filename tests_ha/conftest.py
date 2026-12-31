@@ -244,8 +244,14 @@ class System:
     async def poll(self, times=1):
         """Exactly what Home Assistant's own timer calls."""
         for _ in range(times):
-            await self.coordinator._handle_refresh_interval()
+            await self.start_poll()
         await self.hass.async_block_till_done()
+
+    def start_poll(self):
+        """One poll, not awaited. Home Assistant's own timer is stopped first:
+        on a slow machine it would add a poll of its own halfway a test."""
+        self.coordinator._async_unsub_refresh()
+        return self.coordinator._handle_refresh_interval()
 
     async def requests(self, times=1):
         """The requests of the next poll(s), in order."""

@@ -105,7 +105,7 @@ async def test_c04_poll_during_unload(setup):
     started = asyncio.Event()
     system.device.hook = lambda request: (
         started.set() if request[2] == 30156 else None)
-    task = asyncio.ensure_future(system.coordinator._handle_refresh_interval())
+    task = asyncio.ensure_future(system.start_poll())
     await started.wait()
     await system.unload()
     await asyncio.gather(task, return_exceptions=True)

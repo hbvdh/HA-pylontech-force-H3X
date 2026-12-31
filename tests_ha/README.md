@@ -24,8 +24,8 @@ new results and check the difference in Git before committing:
 UPDATE_FIXTURES=1 python -m pytest tests_ha
 ```
 
-The tests use a few internal names: `_handle_refresh_interval` (Home
-Assistant's own), and of the coordinator `_pace_modbus`,
+The tests use a few internal names: `_handle_refresh_interval` and
+`_async_unsub_refresh` (Home Assistant's own), and of the coordinator `_pace_modbus`,
 `async_write_register`, `data` and `AsyncModbusTcpClient`.
 
 Not covered: real hardware, and replies that are damaged or arrive too late.
