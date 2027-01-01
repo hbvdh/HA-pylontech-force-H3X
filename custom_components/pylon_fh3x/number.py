@@ -182,8 +182,6 @@ class PylontechNumber(CoordinatorEntity, NumberEntity):
                     "not have been applied; see the Home Assistant log."
                 )
             )
-        self.coordinator.data[self.entity_description.key] = raw_value
-        self.async_write_ha_state()
 
 
 class SchedulePower(CoordinatorEntity, NumberEntity):
@@ -211,4 +209,3 @@ class SchedulePower(CoordinatorEntity, NumberEntity):
         )
         if error:
             raise HomeAssistantError(error)
-        self.coordinator.async_update_listeners()

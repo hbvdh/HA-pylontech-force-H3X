@@ -21,10 +21,10 @@ from . import identity
 from .identity import IdentityGuard
 from .period_energy import PeriodEnergy
 from .schedules import (
-    SCHEDULE_FULL_BLOCK, decode_schedules, encode_field, schedule_conflict,
-    schedule_register,
+    SCHEDULE_FULL_BLOCK, decode_register, decode_schedules, encode_field,
+    schedule_conflict, schedule_register,
 )
-from .validation import TelemetryValidator, VALUE_RANGES
+from .validation import SLOW_COUNTERS, TelemetryValidator, VALUE_RANGES
 from .telemetry_guard import TelemetryTransitionGuard
 
 _LOGGER = logging.getLogger(__name__)
@@ -168,6 +168,11 @@ READ_CLOCK = 3600              # 40932/4   inverter clock (local time)
 # always logged at WARNING.
 
 OPTIONAL_MAX_FAILURES = 3
+# A daily BMS counter that needs confirming (start, midnight) is read again in
+# the next poll, at most this many times in a row; then at its own interval.
+BMS_SYSTEM_MAX_RECHECKS = 3
+# Unload or reload: how long a write that is already running may still take.
+WRITE_FINISH_TIMEOUT_S = 10
 # Pause after an unanswered optional read before the next single attempt.
 OPTIONAL_PAUSE_S = 3600
 
@@ -608,6 +613,42 @@ def _task_cancelled() -> bool:
     return task is not None and task.cancelling() > 0
 
 
+# Writable settings: register -> (block it is read with, key, decoder).
+WRITABLE_VALUES = {
+    40401: (40400, "meter_export_power_max", lambda regs: get_32bit_int(regs, 0)),
+    40848: (40848, "heat_pump", lambda regs: get_16bit_uint(regs, 0)),
+    40901: (40901, "charge_discharge_power", lambda regs: get_16bit_int(regs, 0)),
+    40902: (40901, "charge_limit_soc", lambda regs: get_16bit_uint(regs, 0)),
+    40903: (40901, "discharge_limit_soc", lambda regs: get_16bit_uint(regs, 0)),
+    40907: (40901, "ems_mode", lambda regs: str(get_16bit_uint(regs, 0))),
+}
+
+
+def written_value(address, words) -> tuple[int, str, object] | None:
+    """(block, key, value) as a poll would publish these written registers."""
+    if address in WRITABLE_VALUES:
+        block, key, decode = WRITABLE_VALUES[address]
+        return block, key, decode(words)
+    schedule = decode_register(address, words[0])
+    if schedule is None:
+        return None
+    field, key, value = schedule
+    return (40901 if field == "enabled" else SCHEDULE_BLOCK[0]), key, value
+
+
+def _is_refusal(response) -> bool:
+    """True when the H3X answered that it does not know these registers.
+
+    Modbus exception codes 1-3: illegal function, address or value. Others,
+    such as busy (6), say nothing about what the firmware supports.
+    """
+    return (
+        response is not None
+        and response.isError()
+        and getattr(response, "exception_code", None) in (None, 1, 2, 3)
+    )
+
+
 async def _modbus_read(client, address, count, target_id):
     
     try:
@@ -656,6 +697,16 @@ class PylontechCoordinator(DataUpdateCoordinator):
         # Writes run in their own task so a cancelled caller cannot break off
         # a Modbus transaction halfway (see _run_write).
         self._write_tasks: set[asyncio.Task] = set()
+        # Unloading: no new writes or reads. Closed: never connect again, the
+        # dongle accepts one client and a reload needs that place.
+        self._closing = False
+        self._closed = False
+        # Order of readings and confirmed writes, counted while holding the
+        # lock. A poll that read a block before a write must not publish the
+        # old value after it (see _merge_confirmed_writes).
+        self._sequence = 0
+        self._block_sequence: dict[int, int] = {}  # last valid answer used
+        self._confirmed_writes: dict[str, tuple] = {}  # key: (number, block, value)
         # One schedule change at a time: each one reads all schedules first.
         self._schedule_lock = asyncio.Lock()
         self._last_modbus_slave = None
@@ -673,6 +724,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self.device_identity: dict = {}
         self._optional_failures: dict[int, int] = {}
         self._optional_disabled: set[int] = set()
+        self._optional_paused: set[int] = set()  # no answer last time
         self._optional_next_read: dict[int, float] = {}
         self._slow_values: dict = {}
         self._optional_keys: dict[int, set] = {}  # value keys per block
@@ -680,6 +732,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._bms_cell_count: int | None = None
         self._bms_module_count: int | None = None
         self._cell_count_warned = False
+        self._bms_system_rechecks = 0
         # Cell block parts read so far: {base: {offset: (time, registers)}}.
         self._cell_parts: dict[int, dict[int, tuple[float, list]]] = {}
         self._cell_round_open: set[int] = set()  # cell blocks half read
@@ -702,12 +755,43 @@ class PylontechCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
 
+    async def async_close(self) -> None:
+        """Unload: let running writes finish, then close for good.
+
+        New writes and reads are refused from here on. A running poll stops
+        before its next request.
+        """
+        self._closing = True
+        await self.async_shutdown()  # no new polls, also not after a write
+        if self._write_tasks:
+            _, unfinished = await asyncio.wait(
+                set(self._write_tasks), timeout=WRITE_FINISH_TIMEOUT_S
+            )
+            if unfinished:
+                _LOGGER.warning(
+                    "%s write(s) to the H3X did not finish within %s s while "
+                    "unloading; their result is unknown",
+                    len(unfinished), WRITE_FINISH_TIMEOUT_S,
+                )
+        self.close_client()
+
+    async def _connect(self) -> bool:
+        """Open the connection, unless the integration was unloaded."""
+        if self._closed:
+            return False
+        connected = await self.client.connect()
+        if self._closed:  # unloaded while connecting
+            self.client.close()
+            return False
+        return connected
+
     def close_client(self) -> None:
         """Close the Modbus connection for good (unload or failed setup).
 
         Always called, also when not connected: that stops anything pymodbus
         may still have pending, so the dongle's single client slot is freed.
         """
+        self._closing = self._closed = True
         try:
             self.client.close()
         except Exception as err:  # closing must never break unload
@@ -920,11 +1004,13 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._validator = TelemetryValidator()
         self._transition_guard = TelemetryTransitionGuard()
         self._last_valid_grid_currents = {}
+        self._confirmed_writes.clear()
         self.device_identity = {}
         self._slow_values.clear()
         self._optional_keys.clear()
         self._optional_failures.clear()
         self._optional_disabled.clear()
+        self._optional_paused.clear()
         self._optional_next_read.clear()
         self._bms_cell_count = None
         self._bms_module_count = None
@@ -938,6 +1024,11 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
     def write_failure_message(self, default: str) -> str:
         """Error text for a failed write: say so when it was never sent."""
+        if self._closing:
+            return (
+                "The H3X integration is being reloaded. The change may not have "
+                "been applied; check the value and try again."
+            )
         if not self.identity_guard.writes_blocked:
             return default
         return (
@@ -956,6 +1047,45 @@ class PylontechCoordinator(DataUpdateCoordinator):
             address, self.host,
         )
         return True
+
+    def _next_sequence(self) -> int:
+        self._sequence += 1
+        return self._sequence
+
+    def _confirm_write(self, address: int, words: list[int]) -> dict:
+        """Remember a write right after its read-back, still in the lock."""
+        written = written_value(address, words)
+        if written is None:
+            return {}
+        block, key, value = written
+        self._confirmed_writes[key] = (self._next_sequence(), block, value)
+        return {key: value}
+
+    def _publish_write(self, values: dict) -> None:
+        """Show a confirmed write at once, without waiting for the next poll.
+
+        Not async_set_updated_data: that moves the poll timer and would mark a
+        failing connection as working.
+        """
+        if not values or not isinstance(self.data, dict):
+            return
+        self.data.update(values)
+        try:
+            self.async_update_listeners()
+        except Exception:  # the write itself did succeed
+            _LOGGER.exception("Could not update the entities after a write")
+
+    def _merge_confirmed_writes(self, data: dict) -> None:
+        """Last step of a poll: a newer confirmed write wins from its reading.
+
+        Once the block has been read after the write, the reading counts again,
+        so a change made in the Pylontech app is shown as usual.
+        """
+        for key, (number, block, value) in list(self._confirmed_writes.items()):
+            if self._block_sequence.get(block, 0) > number:
+                del self._confirmed_writes[key]
+            elif key in data:
+                data[key] = value
 
     def _optional_due(self, block) -> bool:
         """True when a block is on, not switched off, and its interval passed."""
@@ -977,7 +1107,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         values are dropped. Failures never count towards the bad-poll backoff.
         """
         address, count, slave = block
-        if not self._optional_due(block):
+        if self._closing or not self._optional_due(block):
             return None
 
         self._optional_reads_this_poll += 1
@@ -991,7 +1121,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         async with self._modbus_lock:
             try:
                 if not self.client.connected:
-                    if not await self.client.connect():
+                    if not await self._connect():
                         raise ConnectionError("Unable to connect to H3X")
                     self._last_modbus_slave = None
                 await self._pace_modbus(slave)
@@ -1004,6 +1134,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         and all(type(w) is int and 0 <= w <= 0xFFFF for w in regs)
                     ):
                         registers = list(regs)
+                        self._block_sequence[address] = self._next_sequence()
                     else:
                         error = "malformed register response"
                 else:
@@ -1014,6 +1145,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 if _task_cancelled():
                     # Shutdown or reload: no failure, no pause, stop at once.
                     raise asyncio.CancelledError from err
+                if self._closing:
+                    return None
                 error = f"{type(err).__name__}: {err}"
                 no_answer = True
         duration = time.monotonic() - started
@@ -1025,6 +1158,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 error = f"decode error: {err}"
             else:
                 self._optional_failures[address] = 0
+                self._optional_paused.discard(address)
                 self._optional_keys[address] = set(values)
                 _LOGGER.debug(
                     "Optional read %s/%s (Slave %s): OK in %.2f s",
@@ -1034,7 +1168,9 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
         failures = self._optional_failures.get(address, 0) + 1
         self._optional_failures[address] = failures
+        self._optional_paused.discard(address)
         if no_answer:
+            self._optional_paused.add(address)
             self._optional_failures[address] = 0
             self._optional_next_read[address] = started + max(
                 OPTIONAL_PAUSE_S, self._interval(block)
@@ -1079,6 +1215,17 @@ class PylontechCoordinator(DataUpdateCoordinator):
             "clock_drift": round((clock - now).total_seconds()),
             "inverter_clock": clock.replace(tzinfo=None).isoformat(),
         }
+
+    def _schedule_bms_recheck(self) -> None:
+        """Read the daily BMS counters again soon when one needs confirming."""
+        if (
+            self._validator.awaits_confirmation(SLOW_COUNTERS)
+            and self._bms_system_rechecks < BMS_SYSTEM_MAX_RECHECKS
+        ):
+            self._bms_system_rechecks += 1
+            self._optional_next_read[BMS_SYSTEM_BLOCK[0]] = 0
+        else:
+            self._bms_system_rechecks = 0
 
     def _drop_cell_values(self, base) -> None:
         """Remove the published values of a cell block (sensors go unknown)."""
@@ -1412,14 +1559,26 @@ class PylontechCoordinator(DataUpdateCoordinator):
     
     async def safe_read(self, address, count, slave):
         """Read Modbus registers, retrying once after a failed response."""
+        registers, _ = await self._read_registers(address, count, slave)
+        return registers
+
+    async def _read_registers(self, address, count, slave):
+        """Like safe_read, but returns (registers, refused).
+
+        `refused` is True when the H3X did answer, but does not know these
+        registers, as opposed to no (usable) answer at all.
+        """
         if self._in_poll and self._failed_reads_this_poll >= POLL_MAX_FAILED_READS:
             # The dongle is not answering; do not keep reconnecting this poll.
-            return None
+            return None, False
         async with self._modbus_lock:
             for attempt in range(2):
+                if self._closing:
+                    return None, False
+                refused = False
                 try:
                     if not self.client.connected:
-                        if not await self.client.connect():
+                        if not await self._connect():
                             raise ConnectionError("Unable to connect to H3X")
                         self._last_modbus_slave = None
 
@@ -1446,11 +1605,13 @@ class PylontechCoordinator(DataUpdateCoordinator):
                                     "Modbus retry successful at %s (Slave %s)",
                                     address, slave,
                                 )
-                            return registers
+                            self._block_sequence[address] = self._next_sequence()
+                            return registers, False
 
                         error = "Malformed register response"
                     else:
                         error = f"Modbus error response: {res}"
+                        refused = _is_refusal(res)
 
                 except (OSError, TimeoutError, ModbusException) as err:
                     if _task_cancelled():
@@ -1463,6 +1624,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         raise asyncio.CancelledError from err
                     error = f"{type(err).__name__}: {err}"
 
+                if self._closing:
+                    return None, False
                 if attempt == 0:
                     _LOGGER.warning(
                         "Modbus read failed at %s (Slave %s): %s. "
@@ -1480,7 +1643,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
             if self._in_poll:
                 self._failed_reads_this_poll += 1
-            return None
+            return None, refused
 
 
     async def _async_update_data(self):
@@ -1500,10 +1663,14 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         "confirm it under Settings > System > Repairs."
                     )
             data = await self._async_poll_once()
+            if self._closing:
+                return self.data or {}
             self._add_period_energy(data)
         except IdentityMismatch:
             raise
         except UpdateFailed:
+            if self._closing:  # broken off on purpose: not a failure
+                return self.data or {}
             self._register_poll_result(bad=True)
             raise
         finally:
@@ -1560,6 +1727,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         try:
             data = {}
             unconfirmed = set()
+            bms_system_read = False
 
             r_inverter_main = r_grid_phases = r_inverter_battery = None
             if self.use_single_block_read:
@@ -1785,6 +1953,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     self._push_device_info()
                 values = await self._read_optional(BMS_SYSTEM_BLOCK, decode_bms_system)
                 if values:
+                    bms_system_read = True
                     self._slow_values.update(values)
                     count = values.get("bms_cell_count")
                     if isinstance(count, int) and count > 0:
@@ -1819,7 +1988,11 @@ class PylontechCoordinator(DataUpdateCoordinator):
             self._validator.phase_count = TelemetryValidator.phase_count_from_model(
                 self.device_identity.get("model")
             )
-            data = self._validator.validate(data)
+            data = self._validator.validate(
+                data, repeated=() if bms_system_read else SLOW_COUNTERS
+            )
+            if bms_system_read:
+                self._schedule_bms_recheck()
             if not data:
                 raise UpdateFailed("No data received out of inverter.")
             # Update the comparison baseline only from values accepted by the
@@ -1831,6 +2004,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
             # Baselines must never be updated with rejected/unconfirmed values.
             self._transition_guard.remember(data)
+            self._merge_confirmed_writes(data)
             return data
 
         except UpdateFailed:
@@ -1911,7 +2085,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._last_modbus_slave = None
         await asyncio.sleep(0.2)
         try:
-            if not await self.client.connect():
+            if not await self._connect():
                 raise ConnectionError("Unable to reconnect for write verification")
             await self._pace_modbus(slave)
             response = await _modbus_read(
@@ -1978,10 +2152,14 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
     async def async_write_register(self, address: int, value: int, slave: int = 2) -> bool:
         """Write a signed or unsigned 16-bit value to a Modbus register."""
+        if self._closing:
+            return False
         return await self._run_write(self._write_register(address, value, slave))
 
     async def async_write_register_32bit(self, address: int, value: int, slave: int = 2) -> bool:
         """Write a 32-bit signed value as two consecutive registers."""
+        if self._closing:
+            return False
         return await self._run_write(self._write_register_32bit(address, value, slave))
 
     async def async_write_schedule(self, number: int, field: str, value) -> str | None:
@@ -1991,6 +2169,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
         the user. The change is refused when it would make two schedules that
         are switched on overlap.
         """
+        if self._closing:
+            return self.write_failure_message("Not sent.")
         return await self._run_write(self._write_schedule(number, field, value))
 
     async def _write_schedule(self, number: int, field: str, value) -> str | None:
@@ -2001,9 +2181,9 @@ class PylontechCoordinator(DataUpdateCoordinator):
         async with self._schedule_lock:
             # Never decide on cached values: the app may have changed them, and
             # a weekday is one bit in a register shared by all seven days.
-            regs = None
+            regs, unsupported = None, True
             if SCHEDULE_BLOCK[0] not in self._optional_disabled:
-                regs = await self.safe_read(*SCHEDULE_FULL_BLOCK)
+                regs, unsupported = await self._read_registers(*SCHEDULE_FULL_BLOCK)
             index = address - SCHEDULE_FULL_BLOCK[0]
             if regs is None:
                 if field != "enabled":
@@ -2011,12 +2191,21 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         f"Not sent: the current content of the schedules could "
                         f"not be read (period {number}). Try again in a moment."
                     )
-                # Switching a schedule on or off worked before its content
-                # could be read, so it keeps working without the check.
-                _LOGGER.warning(
-                    "Schedules could not be read; switching period %s without "
-                    "checking for overlap", number,
-                )
+                if value and not unsupported:
+                    return (
+                        f"Not sent: the schedules could not be read, so period {number} "
+                        "could not be checked for overlap with the other "
+                        "schedules. Try again in a moment."
+                    )
+                # Switching off is always safe. On firmware that does not know
+                # these registers, switching on worked before the check
+                # existed, so it keeps working without it.
+                if value:
+                    _LOGGER.warning(
+                        "This firmware does not show the content of the "
+                        "schedules; switching period %s on without checking "
+                        "for overlap", number,
+                    )
                 raw = encode_field(field, value, 0)
             else:
                 raw = encode_field(field, value, regs[index])
@@ -2032,27 +2221,17 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         f"Not sent: {conflict}. Switch one of them off first, "
                         "or change its times or weekdays."
                     )
-            # Let the refresh after the write read the content again.
+            # Let the refresh after the write read the content again, also when
+            # the result is uncertain or a running poll just read the block.
             self._optional_next_read[SCHEDULE_BLOCK[0]] = 0
-            if not await self._write_register(address, raw, SCHEDULE_FULL_BLOCK[2]):
+            written = await self._write_register(address, raw, SCHEDULE_FULL_BLOCK[2])
+            self._optional_next_read[SCHEDULE_BLOCK[0]] = 0
+            if not written:
                 return self.write_failure_message(
                     f"The H3X did not confirm the change of period {number} "
                     f"(register {address}). It may not have been applied; see "
                     "the Home Assistant log."
                 )
-            if regs is None:
-                new_values = {f"period_{number}": raw}
-            else:
-                changed[index] = raw
-                new_values = {
-                    **decode_schedules(changed[1:]),
-                    **{f"period_{n}": changed[(n - 1) * 6] for n in range(1, 5)},
-                }
-                self._slow_values.update(decode_schedules(changed[1:]))
-            # A poll that was already running may still hold the old values.
-            self._optional_next_read[SCHEDULE_BLOCK[0]] = 0
-            if isinstance(self.data, dict):
-                self.data.update(new_values)
             return None
 
     async def _write_register(self, address: int, value: int, slave: int = 2) -> bool:
@@ -2064,8 +2243,12 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 value &= 0xFFFF
 
             async with self._modbus_lock:
+                # Again, now that it is this write's turn: a poll may have read
+                # another serial number while it was waiting.
+                if self._write_refused(address):
+                    return False
                 if not self.client.connected:
-                    if not await self.client.connect():
+                    if not await self._connect():
                         raise ConnectionError("Unable to connect to H3X")
                     self._last_modbus_slave = None
 
@@ -2111,6 +2294,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     verified = await self._reconcile_write_locked(
                         address, [value], slave
                     )
+                written = self._confirm_write(address, [value]) if verified else {}
+            self._publish_write(written)
 
             # A refresh failure must not change a verified write result.
             try:
@@ -2142,8 +2327,12 @@ class PylontechCoordinator(DataUpdateCoordinator):
             high, low = struct.unpack(">HH", packed)
 
             async with self._modbus_lock:
+                # Again, now that it is this write's turn: a poll may have read
+                # another serial number while it was waiting.
+                if self._write_refused(address):
+                    return False
                 if not self.client.connected:
-                    if not await self.client.connect():
+                    if not await self._connect():
                         raise ConnectionError("Unable to connect to H3X")
                     self._last_modbus_slave = None
 
@@ -2187,6 +2376,10 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     verified = await self._reconcile_write_locked(
                         address, [high, low], slave
                     )
+                written = (
+                    self._confirm_write(address, [high, low]) if verified else {}
+                )
+            self._publish_write(written)
 
             # A refresh failure must not change a verified write result.
             try:

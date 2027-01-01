@@ -420,7 +420,8 @@ class OptionalReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(data["bms_cell_voltage_avg"], 3.265, places=3)
 
     async def test_cell_temperatures_are_signed(self):
-        for _ in range(3):
+        # The daily BMS counters are confirmed first: one extra 0x1100 read.
+        for _ in range(4):
             data = await self.poll()
         self.assertEqual(self.counts[0x1800], 96)
         self.assertEqual(data["bms_cell_temperatures"][4], 19.7)

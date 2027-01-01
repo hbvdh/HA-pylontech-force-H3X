@@ -105,7 +105,7 @@ Every change is written to the H3X at once. To change several fields, switch the
 ### Schedules that are on must not overlap
 Home Assistant reads all four schedules from the H3X before each change, and refuses a change that would make two schedules that are switched on overlap. The error names the other schedule. A schedule that is off can have any content; it is checked when you switch it on.
 
-A period may start at the minute another one ends, for example 07:00-11:00 and 11:00-17:00. The check does not apply to changes made in the app. If the schedules cannot be read, the on/off switches still work without the check, and a warning is logged.
+A period may start at the minute another one ends, for example 07:00-11:00 and 11:00-17:00. The check does not apply to changes made in the app. If the schedules cannot be read at that moment, switching on is refused; try again. Switching off always works. Older firmware that does not show the content of the schedules has no check: there the on/off switches keep working, with a warning in the log.
 
 ---
 
@@ -151,12 +151,18 @@ Since Home Assistant 2026.11, HACS is built in as the **Marketplace**. On older 
 
 | Model | PCS firmware | BMS / HMI |
 |-------|--------------|-----------|
-| FH3X5KHY1PEU | V1.0.0.43 | V0.34 / V0.1 |
+| FH3X5KHY1PEU | V1.0.0.43 | V0.34 and V0.36 / V0.1 |
 | FH3X10KHY3PEU | V1.0.0.26 | V0.34 / V0.1 |
 
 Developed and tested on Home Assistant 2026.11. Other models and firmware versions are likely to work; some optional blocks (such as 30600) are only answered by newer firmware and are then switched off automatically.
 
 The register map used is in [docs/modbus-protocol.md](docs/modbus-protocol.md).
+
+> **ℹ️ One H3X system.** For now, this integration is intended for a single
+> Force H3X. Parallel systems, where a second or third H3X runs as a slave of
+> the first, have not been tested and are not supported. Only the master has a
+> Modbus connection, and it is unknown whether data from the slaves can be read
+> through it. In such a setup the values shown may not cover the whole system.
 
 ---
 

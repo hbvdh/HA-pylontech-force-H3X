@@ -130,7 +130,8 @@ VALUE_RANGES.update({key: (0, 10_000_000) for key in COUNTER_RATES if key != "bm
 VALUE_RANGES.update({key: (0, 200) for key in ("bms_charge_energy_today", "bms_discharge_energy_today")})
 
 # Counters that only a slow optional block refreshes: between reads the
-# cached value repeats in every poll. Their allowed growth is measured from
+# cached value repeats in every poll (see `repeated` in validate()). Their
+# allowed growth is measured from
 # when the value last changed, not from the previous poll, or real growth
 # between two block reads would look like a spike.
 SLOW_COUNTERS = {"bms_charge_energy_today", "bms_discharge_energy_today"}
@@ -282,8 +283,17 @@ class TelemetryValidator:
                 data[f"load_power_{p}"] = power[p] + data[grid_power]
         data["phase_power_method"] = method
 
-    def validate(self, sample):
-        """Return valid source values and derive power only from those values."""
+    def awaits_confirmation(self, keys) -> bool:
+        """True when one of these counters needs one more reading."""
+        return any(key in self._pending_counters for key in keys)
+
+    def validate(self, sample, repeated=frozenset()):
+        """Return valid source values and derive power only from those values.
+
+        `repeated`: counters whose value is the cached copy of an earlier
+        reading. A copy confirms nothing, so it is not judged again; the last
+        accepted value is shown.
+        """
         data = dict(sample)
         rejected = set()
         now = time.monotonic()
@@ -303,6 +313,12 @@ class TelemetryValidator:
                 reject(key, f"outside sanity range [{minimum}, {maximum}]")
 
         for key in COUNTER_RATES:
+            if key in repeated and key in data:
+                if key in self._counters:
+                    data[key] = self._counters[key][0]
+                else:
+                    data.pop(key)
+                continue
             unconfirmed = self._unconfirmed_resets.pop(key, None)
             if key not in data:
                 self._pending_counters.pop(key, None)

@@ -165,7 +165,6 @@ class PylontechSwitch(CoordinatorEntity, SwitchEntity):
         )
         if error:
             raise HomeAssistantError(error)
-        self.coordinator.async_update_listeners()
 
     async def async_turn_on(self, **kwargs) -> None:
         """Enable the associated inverter setting."""
@@ -186,8 +185,6 @@ class PylontechSwitch(CoordinatorEntity, SwitchEntity):
                     "not have been applied; see the Home Assistant log."
                 )
             )
-        self.coordinator.data[self.entity_description.key] = 1
-        self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs) -> None:
         """Disable the associated inverter setting."""
@@ -208,8 +205,6 @@ class PylontechSwitch(CoordinatorEntity, SwitchEntity):
                     "not have been applied; see the Home Assistant log."
                 )
             )
-        self.coordinator.data[self.entity_description.key] = 0
-        self.async_write_ha_state()
 
 
 class ScheduleDaySwitch(CoordinatorEntity, SwitchEntity):
@@ -241,7 +236,6 @@ class ScheduleDaySwitch(CoordinatorEntity, SwitchEntity):
         )
         if error:
             raise HomeAssistantError(error)
-        self.coordinator.async_update_listeners()
 
     async def async_turn_on(self, **kwargs) -> None:
         """Add this day to the schedule."""

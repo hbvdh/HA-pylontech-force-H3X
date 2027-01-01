@@ -198,9 +198,6 @@ class PylontechSelect(CoordinatorEntity, SelectEntity):
                     "not have been changed; see the Home Assistant log."
                 )
             )
-        # Update local state immediately instead of waiting for the next poll.
-        self.coordinator.data[self.entity_description.key] = str(int_value)
-        self.async_write_ha_state()
 
 
 class ScheduleMode(CoordinatorEntity, SelectEntity):
@@ -230,4 +227,3 @@ class ScheduleMode(CoordinatorEntity, SelectEntity):
         )
         if error:
             raise HomeAssistantError(error)
-        self.coordinator.async_update_listeners()

@@ -71,6 +71,22 @@ def decode_schedules(regs) -> dict:
     return values
 
 
+def decode_register(address: int, word: int) -> tuple[str, str, object] | None:
+    """(field, key, value) of one schedule register, None for another one."""
+    offset = address - SCHEDULE_FULL_BLOCK[0]
+    if not 0 <= offset < SCHEDULE_FULL_BLOCK[1]:
+        return None
+    number = offset // SCHEDULE_REGISTERS + 1
+    position = offset % SCHEDULE_REGISTERS
+    field = next(name for name, at in FIELD_OFFSETS.items() if at == position)
+    if field == "enabled":
+        return field, f"period_{number}", word
+    content = [0] * 5
+    content[position - 1] = word
+    key = f"period_{number}_{field}"
+    return field, key, _decode_content(number, content)[key]
+
+
 def encode_field(field: str, value, current_raw: int) -> int:
     """Raw register value for a new field value.
 

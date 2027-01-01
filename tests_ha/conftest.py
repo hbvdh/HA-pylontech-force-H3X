@@ -51,6 +51,7 @@ class Device:
         self.writes = []
         self.timeout = set()   # start addresses that give no answer
         self.refuse = set()    # start addresses that give a Modbus error reply
+        self.refuse_code = 2   # its exception code: illegal data address
         self.hook = None       # called with each request, before the answer
         put = self.put
         put(2, 30010, text("Pylontech", 8) + text("FH3X5KHY1PEU", 8) + text(serial, 8))
@@ -93,12 +94,12 @@ class Device:
 
 
 class Response:
-    def __init__(self, registers=None, error=False):
+    def __init__(self, registers=None, exception_code=None):
         self.registers = registers
-        self._error = error
+        self.exception_code = exception_code
 
     def isError(self):  # noqa: N802 - pymodbus name
-        return self._error
+        return self.exception_code is not None
 
 
 class Network:
@@ -153,7 +154,9 @@ class FakeClient:
         self, address, *, count=1, device_id=1, no_response_expected=False
     ):
         device, answer = await self._request("read", device_id, address, count)
-        return Response(error=True) if address in device.refuse else Response(answer)
+        if address in device.refuse:
+            return Response(exception_code=device.refuse_code)
+        return Response(answer)
 
     async def write_register(
         self, address, value, *, device_id=1, no_response_expected=False
