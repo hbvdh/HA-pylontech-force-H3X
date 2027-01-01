@@ -16,6 +16,27 @@ class FakeModbusClient:
         self.close = MagicMock()
 
 
+class StoreStub:
+    """Home Assistant's Store; `files` survives a restart of the integration."""
+
+    files = {}
+
+    def __init__(self, hass, version, key):
+        self.key = key
+
+    async def async_load(self):
+        value = self.files.get(self.key)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def async_delay_save(self, data_func, delay=0):
+        self.files[self.key] = data_func()
+
+    async def async_remove(self):
+        self.files.pop(self.key, None)
+
+
 class CoordinatorStub:
     def __init__(self, *args, **kwargs):
         self.data = {}
@@ -25,7 +46,7 @@ def load():
     modules = {name: ModuleType(name) for name in (
         "pymodbus", "pymodbus.client", "pymodbus.exceptions",
         "homeassistant", "homeassistant.config_entries", "homeassistant.const",
-        "homeassistant.core", "homeassistant.helpers",
+        "homeassistant.core", "homeassistant.helpers", "homeassistant.helpers.storage",
         "homeassistant.helpers.update_coordinator", "fh3x_lifecycle_test",
     )}
     modules["pymodbus.client"].AsyncModbusTcpClient = FakeModbusClient
@@ -38,6 +59,7 @@ def load():
         SELECT="select", SWITCH="switch", TIME="time",
     )
     modules["homeassistant.core"].HomeAssistant = object
+    modules["homeassistant.helpers.storage"].Store = StoreStub
     framework = modules["homeassistant.helpers.update_coordinator"]
     framework.DataUpdateCoordinator = CoordinatorStub
     framework.UpdateFailed = type("UpdateFailed", (Exception,), {})
@@ -105,6 +127,35 @@ class ClientLifecycleTests(unittest.TestCase):
                 asyncio.run(self.package.async_setup_entry(hass, entry))
         created[0].client.close.assert_called_once_with()
         self.assertEqual(hass.data[self.package.DOMAIN], {})
+
+    def _set_up(self, stored):
+        hass, entry = self._hass_and_entry()
+        key = "pylon_fh3x.period_energy.entry1"
+        StoreStub.files = {} if stored is None else {key: stored}
+
+        class WorkingCoordinator(self.coordinator_module.PylontechCoordinator):
+            async def async_config_entry_first_refresh(inner):
+                inner.data = {"total_grid_import": 2016.0}
+                inner._add_period_energy(inner.data)
+
+        with patch.object(self.package, "PylontechCoordinator", WorkingCoordinator):
+            self.assertTrue(asyncio.run(self.package.async_setup_entry(hass, entry)))
+        return hass, entry, hass.data[self.package.DOMAIN]["entry1"], key
+
+    def test_energy_start_values_survive_a_restart(self):
+        _, _, first, key = self._set_up(None)
+        self.assertEqual(first.data["grid_import_today"], 0)
+        stored = StoreStub.files[key]
+        stored["starts"]["today"]["total_grid_import"]["start"] = 2000.0
+        hass, entry, second, key = self._set_up(stored)
+        self.assertEqual(second.data["grid_import_today"], 16.0)
+        asyncio.run(self.package.async_remove_entry(hass, entry))
+        self.assertEqual(StoreStub.files, {})
+
+    def test_unreadable_energy_file_does_not_stop_the_setup(self):
+        with self.assertLogs(level="ERROR"):
+            _, _, coordinator, _ = self._set_up(ValueError("broken file"))
+        self.assertEqual(coordinator.data["grid_import_today"], 0)
 
     def test_unload_closes_a_disconnected_client(self):
         hass, entry = self._hass_and_entry()

@@ -4,6 +4,7 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 
 from .const import (
     DOMAIN,
@@ -17,10 +18,18 @@ from .coordinator import PylontechCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
+# Start values of the energy per day and month.
+PERIOD_STORE_VERSION = 1
+PERIOD_SAVE_DELAY_S = 1
+
 PLATFORMS: list[Platform] = [
     Platform.SENSOR, Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT, Platform.SWITCH,
     Platform.TIME,
 ]
+
+
+def _period_store(hass: HomeAssistant, entry: ConfigEntry) -> Store:
+    return Store(hass, PERIOD_STORE_VERSION, f"{DOMAIN}.period_energy.{entry.entry_id}")
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -40,6 +49,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.config_entry_ref = entry
     # Serial number learned earlier; checked against the device that answers.
     coordinator.identity_guard.expected = entry.data.get(CONF_SERIAL)
+    # Energy per day and month: start values from before the restart. A file
+    # that cannot be read must not keep the integration from starting.
+    period_store = _period_store(hass, entry)
+    try:
+        coordinator.period_energy.load(await period_store.async_load())
+    except Exception:
+        _LOGGER.exception("Could not read the stored energy per day and month")
+    coordinator.save_period_energy = lambda: period_store.async_delay_save(
+        coordinator.period_energy.dump, PERIOD_SAVE_DELAY_S
+    )
     # Keep the last warnings for the diagnostics download while loaded,
     # including those of the first refresh.
     package_logger = logging.getLogger(__package__)
@@ -83,6 +102,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator.close_client()
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the stored start values together with the config entry."""
+    await _period_store(hass, entry).async_remove()
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

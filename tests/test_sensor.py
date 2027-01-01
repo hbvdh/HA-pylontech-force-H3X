@@ -52,7 +52,7 @@ def load_sensor():
         "VOLTAGE", "CURRENT", "POWER", "APPARENT_POWER", "ENERGY", "FREQUENCY",
         "BATTERY", "TEMPERATURE", "ENERGY_STORAGE",
     )})
-    sensor.SensorStateClass = SimpleNamespace(MEASUREMENT="measurement", TOTAL_INCREASING="total_increasing")
+    sensor.SensorStateClass = SimpleNamespace(MEASUREMENT="measurement", TOTAL="total", TOTAL_INCREASING="total_increasing")
     sensor.SensorEntity = SensorEntityStub
     sensor.RestoreSensor = RestoreSensorStub
     sensor.SensorEntityDescription = SimpleNamespace
@@ -356,3 +356,31 @@ class SensorTests(unittest.TestCase):
         self.assertIn("isolation_resistance", off)
         self.assertNotIn("bms_charge_energy_today", off)
         self.assertNotIn("bms_terminal_temperature_max", off)
+
+    def test_energy_per_day_and_month_on_by_default(self):
+        platform = load_sensor()
+        since = object()
+        coordinator = SimpleNamespace(
+            data={"grid_import_today": 16.0},
+            period_energy=SimpleNamespace(since=lambda counter, period: (since, counter, period)),
+        )
+        added = []
+        import asyncio
+        hass = SimpleNamespace(data={"pylon_fh3x": {"e": coordinator}})
+        entry = SimpleNamespace(data={"host": "h"}, entry_id="e", title="T")
+        with patch.object(platform, "device_info", lambda *args: {}):
+            asyncio.run(platform.async_setup_entry(hass, entry, added.extend))
+        sensors = {
+            e.entity_description.key: e for e in added
+            if isinstance(e, platform.PylontechPeriodEnergySensor)
+        }
+        self.assertEqual(len(sensors), 12)
+        self.assertFalse(any(
+            hasattr(e.entity_description, "entity_registry_enabled_default")
+            for e in sensors.values()
+        ))
+        today = sensors["grid_import_today"]
+        self.assertEqual(today.entity_description.name, "Grid Import Today")
+        self.assertEqual(today.native_value, 16.0)
+        self.assertEqual(today.last_reset, (since, "total_grid_import", "today"))
+        self.assertIsNone(sensors["battery_charge_this_month"].native_value)

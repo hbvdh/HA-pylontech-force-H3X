@@ -19,6 +19,7 @@ from .const import (
 )
 from . import identity
 from .identity import IdentityGuard
+from .period_energy import PeriodEnergy
 from .schedules import (
     SCHEDULE_FULL_BLOCK, decode_schedules, encode_field, schedule_conflict,
     schedule_register,
@@ -689,6 +690,10 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self.identity_guard = IdentityGuard()
         # Recent warnings for the diagnostics download (see RecentWarnings).
         self.recent_warnings = RecentWarnings()
+        # Energy per day and month; __init__.py loads the stored start values
+        # and sets the function that stores new ones.
+        self.period_energy = PeriodEnergy()
+        self.save_period_energy = None
 
         super().__init__(
             hass,
@@ -1495,6 +1500,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         "confirm it under Settings > System > Repairs."
                     )
             data = await self._async_poll_once()
+            self._add_period_energy(data)
         except IdentityMismatch:
             raise
         except UpdateFailed:
@@ -1507,6 +1513,17 @@ class PylontechCoordinator(DataUpdateCoordinator):
             healthy=self._failed_reads_this_poll == 0,
         )
         return data
+
+    def _add_period_energy(self, data: dict) -> None:
+        """Energy per day and month; never a reason to lose the poll itself."""
+        try:
+            changed = self.period_energy.update(
+                data, self._local_now(), self.identity_guard.expected,
+            )
+            if changed and self.save_period_energy is not None:
+                self.save_period_energy()
+        except Exception:
+            _LOGGER.exception("Could not update the energy per day and month")
 
     def _register_poll_result(self, bad: bool, healthy: bool = False) -> None:
         """Lengthen the poll interval after repeated bad polls; restore on recovery."""
