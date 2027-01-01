@@ -2064,6 +2064,10 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 value &= 0xFFFF
 
             async with self._modbus_lock:
+                # Again, now that it is this write's turn: a poll may have read
+                # another serial number while it was waiting.
+                if self._write_refused(address):
+                    return False
                 if not self.client.connected:
                     if not await self.client.connect():
                         raise ConnectionError("Unable to connect to H3X")
@@ -2142,6 +2146,10 @@ class PylontechCoordinator(DataUpdateCoordinator):
             high, low = struct.unpack(">HH", packed)
 
             async with self._modbus_lock:
+                # Again, now that it is this write's turn: a poll may have read
+                # another serial number while it was waiting.
+                if self._write_refused(address):
+                    return False
                 if not self.client.connected:
                     if not await self.client.connect():
                         raise ConnectionError("Unable to connect to H3X")

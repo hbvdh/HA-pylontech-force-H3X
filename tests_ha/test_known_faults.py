@@ -65,7 +65,6 @@ async def test_c02_one_bad_reading_is_no_reset(setup, clock):
     assert "0.0" not in states
 
 
-@fault("C03a: the serial number check is passed before waiting for the lock")
 async def test_c03a_no_write_to_another_device(setup, clock):
     system = await setup()
     await system.poll(12)
