@@ -100,9 +100,11 @@ read every 5 minutes; between reads the cached value repeats in every poll.
 Their growth is therefore measured from the time the value last changed, not
 from the previous poll, or real growth between two block reads (for example
 0.42 kWh in 5 minutes at 5 kW) would look like a spike. The BMS resets them at
-its own midnight; that drop counts as a reset like any other counter. Because
-the confirming sample is the cached copy of the same read, a single low
-reading of this block is not filtered out the way it is for the other counters.
+its own midnight; that drop counts as a reset like any other counter. The cached
+copy of a reading confirms nothing: a reset or the first value after a start
+needs a second real reading. For that the block is read again in the next poll
+(at most three times in a row), so a confirmation does not take 5 minutes.
+In between the last accepted value is shown.
 These are corruption checks, not estimates of expected consumption or cycle life.
 The 25 kW counter bound allows margin for a 3x25 A connection but may need
 adjustment for sites capable of higher grid power.

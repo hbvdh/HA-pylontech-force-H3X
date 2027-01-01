@@ -24,7 +24,7 @@ from .schedules import (
     SCHEDULE_FULL_BLOCK, decode_schedules, encode_field, schedule_conflict,
     schedule_register,
 )
-from .validation import TelemetryValidator, VALUE_RANGES
+from .validation import SLOW_COUNTERS, TelemetryValidator, VALUE_RANGES
 from .telemetry_guard import TelemetryTransitionGuard
 
 _LOGGER = logging.getLogger(__name__)
@@ -168,6 +168,9 @@ READ_CLOCK = 3600              # 40932/4   inverter clock (local time)
 # always logged at WARNING.
 
 OPTIONAL_MAX_FAILURES = 3
+# A daily BMS counter that needs confirming (start, midnight) is read again in
+# the next poll, at most this many times in a row; then at its own interval.
+BMS_SYSTEM_MAX_RECHECKS = 3
 # Unload or reload: how long a write that is already running may still take.
 WRITE_FINISH_TIMEOUT_S = 10
 # Pause after an unanswered optional read before the next single attempt.
@@ -700,6 +703,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._bms_cell_count: int | None = None
         self._bms_module_count: int | None = None
         self._cell_count_warned = False
+        self._bms_system_rechecks = 0
         # Cell block parts read so far: {base: {offset: (time, registers)}}.
         self._cell_parts: dict[int, dict[int, tuple[float, list]]] = {}
         self._cell_round_open: set[int] = set()  # cell blocks half read
@@ -1141,6 +1145,17 @@ class PylontechCoordinator(DataUpdateCoordinator):
             "clock_drift": round((clock - now).total_seconds()),
             "inverter_clock": clock.replace(tzinfo=None).isoformat(),
         }
+
+    def _schedule_bms_recheck(self) -> None:
+        """Read the daily BMS counters again soon when one needs confirming."""
+        if (
+            self._validator.awaits_confirmation(SLOW_COUNTERS)
+            and self._bms_system_rechecks < BMS_SYSTEM_MAX_RECHECKS
+        ):
+            self._bms_system_rechecks += 1
+            self._optional_next_read[BMS_SYSTEM_BLOCK[0]] = 0
+        else:
+            self._bms_system_rechecks = 0
 
     def _drop_cell_values(self, base) -> None:
         """Remove the published values of a cell block (sensors go unknown)."""
@@ -1641,6 +1656,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         try:
             data = {}
             unconfirmed = set()
+            bms_system_read = False
 
             r_inverter_main = r_grid_phases = r_inverter_battery = None
             if self.use_single_block_read:
@@ -1866,6 +1882,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     self._push_device_info()
                 values = await self._read_optional(BMS_SYSTEM_BLOCK, decode_bms_system)
                 if values:
+                    bms_system_read = True
                     self._slow_values.update(values)
                     count = values.get("bms_cell_count")
                     if isinstance(count, int) and count > 0:
@@ -1900,7 +1917,11 @@ class PylontechCoordinator(DataUpdateCoordinator):
             self._validator.phase_count = TelemetryValidator.phase_count_from_model(
                 self.device_identity.get("model")
             )
-            data = self._validator.validate(data)
+            data = self._validator.validate(
+                data, repeated=() if bms_system_read else SLOW_COUNTERS
+            )
+            if bms_system_read:
+                self._schedule_bms_recheck()
             if not data:
                 raise UpdateFailed("No data received out of inverter.")
             # Update the comparison baseline only from values accepted by the

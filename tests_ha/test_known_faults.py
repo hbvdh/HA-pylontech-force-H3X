@@ -50,7 +50,6 @@ async def test_c01_written_value_stays(setup, key, service, data, during, shown)
         float(shown) if shown[-1].isdigit() else shown]
 
 
-@fault("C02: one bad reading of a slow counter confirms itself")
 async def test_c02_one_bad_reading_is_no_reset(setup, clock):
     system = await setup({"battery_details": True})
     await system.poll(12)
@@ -63,6 +62,32 @@ async def test_c02_one_bad_reading_is_no_reset(setup, clock):
     system.device.put(1, 0x1100 + 40, [8000])
     await system.poll(3)
     assert "0.0" not in states
+    assert system.state(key) == "8.0"
+
+
+async def test_c02_midnight_is_confirmed_by_a_second_reading(setup, clock):
+    system = await setup({"battery_details": True})
+    await system.poll(12)
+    states = system.record("bms_charge_energy_today")
+    system.device.put(1, 0x1100 + 40, [0])
+    clock.advance(301)
+    requests = [await system.requests() for _ in range(4)]
+    assert [("read", 1, 0x1100, 79) in poll for poll in requests] == [
+        True, True, False, False]
+    assert states == ["unknown", "0.0"]
+
+
+async def test_c02_changing_nonsense_is_not_read_every_poll(setup, clock):
+    system = await setup({"battery_details": True})
+    await system.poll(12)
+    states = system.record("bms_charge_energy_today")
+    clock.advance(301)
+    polls = []
+    for value in (3000, 2000, 1000, 100, 50, 20, 10):
+        system.device.put(1, 0x1100 + 40, [value])
+        polls.append(("read", 1, 0x1100, 79) in await system.requests())
+    assert polls == [True] * 4 + [False] * 3
+    assert {s for s in states} <= {"unknown", "8.0"}
 
 
 async def test_c03a_no_write_to_another_device(setup, clock):
