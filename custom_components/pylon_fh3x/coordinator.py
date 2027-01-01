@@ -21,8 +21,8 @@ from . import identity
 from .identity import IdentityGuard
 from .period_energy import PeriodEnergy
 from .schedules import (
-    SCHEDULE_FULL_BLOCK, decode_schedules, encode_field, schedule_conflict,
-    schedule_register,
+    SCHEDULE_FULL_BLOCK, decode_register, decode_schedules, encode_field,
+    schedule_conflict, schedule_register,
 )
 from .validation import SLOW_COUNTERS, TelemetryValidator, VALUE_RANGES
 from .telemetry_guard import TelemetryTransitionGuard
@@ -613,6 +613,29 @@ def _task_cancelled() -> bool:
     return task is not None and task.cancelling() > 0
 
 
+# Writable settings: register -> (block it is read with, key, decoder).
+WRITABLE_VALUES = {
+    40401: (40400, "meter_export_power_max", lambda regs: get_32bit_int(regs, 0)),
+    40848: (40848, "heat_pump", lambda regs: get_16bit_uint(regs, 0)),
+    40901: (40901, "charge_discharge_power", lambda regs: get_16bit_int(regs, 0)),
+    40902: (40901, "charge_limit_soc", lambda regs: get_16bit_uint(regs, 0)),
+    40903: (40901, "discharge_limit_soc", lambda regs: get_16bit_uint(regs, 0)),
+    40907: (40901, "ems_mode", lambda regs: str(get_16bit_uint(regs, 0))),
+}
+
+
+def written_value(address, words) -> tuple[int, str, object] | None:
+    """(block, key, value) as a poll would publish these written registers."""
+    if address in WRITABLE_VALUES:
+        block, key, decode = WRITABLE_VALUES[address]
+        return block, key, decode(words)
+    schedule = decode_register(address, words[0])
+    if schedule is None:
+        return None
+    field, key, value = schedule
+    return (40901 if field == "enabled" else SCHEDULE_BLOCK[0]), key, value
+
+
 def _is_refusal(response) -> bool:
     """True when the H3X answered that it does not know these registers.
 
@@ -678,6 +701,12 @@ class PylontechCoordinator(DataUpdateCoordinator):
         # dongle accepts one client and a reload needs that place.
         self._closing = False
         self._closed = False
+        # Order of readings and confirmed writes, counted while holding the
+        # lock. A poll that read a block before a write must not publish the
+        # old value after it (see _merge_confirmed_writes).
+        self._sequence = 0
+        self._block_sequence: dict[int, int] = {}  # last valid answer used
+        self._confirmed_writes: dict[str, tuple] = {}  # key: (number, block, value)
         # One schedule change at a time: each one reads all schedules first.
         self._schedule_lock = asyncio.Lock()
         self._last_modbus_slave = None
@@ -975,6 +1004,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._validator = TelemetryValidator()
         self._transition_guard = TelemetryTransitionGuard()
         self._last_valid_grid_currents = {}
+        self._confirmed_writes.clear()
         self.device_identity = {}
         self._slow_values.clear()
         self._optional_keys.clear()
@@ -1017,6 +1047,45 @@ class PylontechCoordinator(DataUpdateCoordinator):
             address, self.host,
         )
         return True
+
+    def _next_sequence(self) -> int:
+        self._sequence += 1
+        return self._sequence
+
+    def _confirm_write(self, address: int, words: list[int]) -> dict:
+        """Remember a write right after its read-back, still in the lock."""
+        written = written_value(address, words)
+        if written is None:
+            return {}
+        block, key, value = written
+        self._confirmed_writes[key] = (self._next_sequence(), block, value)
+        return {key: value}
+
+    def _publish_write(self, values: dict) -> None:
+        """Show a confirmed write at once, without waiting for the next poll.
+
+        Not async_set_updated_data: that moves the poll timer and would mark a
+        failing connection as working.
+        """
+        if not values or not isinstance(self.data, dict):
+            return
+        self.data.update(values)
+        try:
+            self.async_update_listeners()
+        except Exception:  # the write itself did succeed
+            _LOGGER.exception("Could not update the entities after a write")
+
+    def _merge_confirmed_writes(self, data: dict) -> None:
+        """Last step of a poll: a newer confirmed write wins from its reading.
+
+        Once the block has been read after the write, the reading counts again,
+        so a change made in the Pylontech app is shown as usual.
+        """
+        for key, (number, block, value) in list(self._confirmed_writes.items()):
+            if self._block_sequence.get(block, 0) > number:
+                del self._confirmed_writes[key]
+            elif key in data:
+                data[key] = value
 
     def _optional_due(self, block) -> bool:
         """True when a block is on, not switched off, and its interval passed."""
@@ -1065,6 +1134,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         and all(type(w) is int and 0 <= w <= 0xFFFF for w in regs)
                     ):
                         registers = list(regs)
+                        self._block_sequence[address] = self._next_sequence()
                     else:
                         error = "malformed register response"
                 else:
@@ -1535,6 +1605,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                                     "Modbus retry successful at %s (Slave %s)",
                                     address, slave,
                                 )
+                            self._block_sequence[address] = self._next_sequence()
                             return registers, False
 
                         error = "Malformed register response"
@@ -1933,6 +2004,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
             # Baselines must never be updated with rejected/unconfirmed values.
             self._transition_guard.remember(data)
+            self._merge_confirmed_writes(data)
             return data
 
         except UpdateFailed:
@@ -2149,27 +2221,17 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         f"Not sent: {conflict}. Switch one of them off first, "
                         "or change its times or weekdays."
                     )
-            # Let the refresh after the write read the content again.
+            # Let the refresh after the write read the content again, also when
+            # the result is uncertain or a running poll just read the block.
             self._optional_next_read[SCHEDULE_BLOCK[0]] = 0
-            if not await self._write_register(address, raw, SCHEDULE_FULL_BLOCK[2]):
+            written = await self._write_register(address, raw, SCHEDULE_FULL_BLOCK[2])
+            self._optional_next_read[SCHEDULE_BLOCK[0]] = 0
+            if not written:
                 return self.write_failure_message(
                     f"The H3X did not confirm the change of period {number} "
                     f"(register {address}). It may not have been applied; see "
                     "the Home Assistant log."
                 )
-            if regs is None:
-                new_values = {f"period_{number}": raw}
-            else:
-                changed[index] = raw
-                new_values = {
-                    **decode_schedules(changed[1:]),
-                    **{f"period_{n}": changed[(n - 1) * 6] for n in range(1, 5)},
-                }
-                self._slow_values.update(decode_schedules(changed[1:]))
-            # A poll that was already running may still hold the old values.
-            self._optional_next_read[SCHEDULE_BLOCK[0]] = 0
-            if isinstance(self.data, dict):
-                self.data.update(new_values)
             return None
 
     async def _write_register(self, address: int, value: int, slave: int = 2) -> bool:
@@ -2232,6 +2294,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     verified = await self._reconcile_write_locked(
                         address, [value], slave
                     )
+                written = self._confirm_write(address, [value]) if verified else {}
+            self._publish_write(written)
 
             # A refresh failure must not change a verified write result.
             try:
@@ -2312,6 +2376,10 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     verified = await self._reconcile_write_locked(
                         address, [high, low], slave
                     )
+                written = (
+                    self._confirm_write(address, [high, low]) if verified else {}
+                )
+            self._publish_write(written)
 
             # A refresh failure must not change a verified write result.
             try:

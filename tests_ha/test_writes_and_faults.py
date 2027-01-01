@@ -1,10 +1,9 @@
-"""Known faults C01-C06 in 1.x.
+"""Writes, unloading and the faults C01-C06 that were found in 1.4.
 
-Each test describes the right behaviour and is expected to fail for now.
-`strict` makes the suite fail as soon as a fault is repaired, so the marker
-has to be removed together with the repair.
+The names C01-C06 refer to the review of 30 December 2026.
 """
 import asyncio
+import random
 
 from homeassistant.exceptions import HomeAssistantError
 import pytest
@@ -17,11 +16,6 @@ PERIOD_1_ON = [1, 8 << 8, 11 << 8, 0, 500, DAY]
 PERIOD_2_OFF = [0, 8 << 8, 11 << 8, 0, 500, DAY]
 
 
-def fault(name):
-    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=name)
-
-
-@fault("C01: a poll that was already running shows the old value again")
 @pytest.mark.parametrize(("key", "service", "data", "during", "shown"), [
     ("charge_discharge_power", "set_value", {"value": 50}, 40901, "50.0"),
     ("ems_mode", "select_option", {"option": "User mode"}, 40901, "User mode"),
@@ -48,6 +42,105 @@ async def test_c01_written_value_stays(setup, key, service, data, during, shown)
     await system.poll()
     assert [float(s) if s[-1].isdigit() else s for s in states] == [
         float(shown) if shown[-1].isdigit() else shown]
+
+
+async def test_c01_schedule_content_stays(setup, all_entities_enabled):
+    """The content of a schedule comes from a slow block of its own."""
+    system = await setup()
+    await system.poll(12)
+    states, tasks = system.record("period_4_power"), []
+
+    def hook(request):
+        if request[2] == 40909 and not tasks:
+            tasks.append(system.call("period_4_power", "set_value", value=40))
+
+    system.device.hook = hook
+    system.coordinator._optional_next_read[40909] = 0
+    await system.poll()
+    await tasks[0]
+    await system.poll(3)
+    assert states == ["40.0"]
+
+
+@pytest.mark.parametrize("seed", range(6))
+async def test_random_order_never_shows_an_older_value(
+    setup, clock, all_entities_enabled, seed
+):
+    """Values only go up, so a state that goes down is an old one."""
+    system = await setup()
+    await system.poll(12)
+    choose = random.Random(seed)
+    value = {"charge_limit_soc": 50, "charge_discharge_power": 1,
+             "meter_export_power_max": -4900, "period_4_power": 1}
+    step = {"meter_export_power_max": 50}
+    for key, start in value.items():
+        await system.call(key, "set_value", value=start)
+    await system.poll(2)
+    states = {key: system.record(key) for key in value}
+    tasks = []
+
+    def hook(request):
+        if choose.random() < 0.12 and len(tasks) < 40:
+            key = choose.choice(list(value))
+            value[key] += step.get(key, 1)
+            tasks.append(system.call(key, "set_value", value=value[key]))
+        return asyncio.sleep(0.002) if choose.random() < 0.2 else None
+
+    system.device.hook = hook
+    for _ in range(25):
+        await system.poll()
+        clock.advance(choose.choice([5, 5, 5, 301]))
+    await asyncio.gather(*tasks)
+    system.device.hook = None
+    await system.poll(3)
+    assert len(tasks) > 20
+    for key, seen in states.items():
+        numbers = [float(state) for state in seen]
+        assert numbers == sorted(numbers), key
+        assert float(system.state(key)) == value[key], key
+
+
+async def test_written_value_is_shown_at_once(setup):
+    """Home Assistant postpones the refresh after a second quick write."""
+    system = await setup()
+    await system.poll()
+    for value in (80, 70, 60):
+        system.device.log.clear()
+        await system.call("charge_limit_soc", "set_value", value=value)
+        assert system.state("charge_limit_soc") == f"{value}.0"
+    assert ("read", 2, 40901, 26) not in system.device.log   # no poll yet
+
+
+async def test_change_in_the_app_after_a_write_is_shown(setup):
+    system = await setup()
+    await system.poll()
+    await system.call("charge_limit_soc", "set_value", value=80)
+    system.device.put(2, 40902, [70])
+    await system.poll()
+    assert system.state("charge_limit_soc") == "70.0"
+
+
+@pytest.mark.parametrize("arrived", [False, True])
+async def test_write_with_an_unknown_result(setup, arrived):
+    """Not repeated, not shown as done, and the next poll tells the truth."""
+    system = await setup()
+    await system.poll()
+    device, sent = system.device, []
+
+    def hook(request):
+        if request[0] == "write":
+            sent.append(request)
+            device.timeout = {40902}   # no answer, also not when read back
+            if arrived:
+                device.put(2, 40902, [80])
+
+    device.hook = hook
+    with pytest.raises(HomeAssistantError, match="did not confirm"):
+        await system.call("charge_limit_soc", "set_value", value=80)
+    assert len(sent) == 1
+    device.hook, device.timeout = None, set()
+    await system.poll()
+    assert system.state("charge_limit_soc") == ("80.0" if arrived else "100.0")
 
 
 async def test_c02_one_bad_reading_is_no_reset(setup, clock):
@@ -283,7 +376,7 @@ async def test_changing_the_content_needs_a_reading(setup, failure):
     assert system.device.writes == []
 
 
-# The rest of the schedule table is right already and has to stay that way.
+# The rest of the schedule table in chapter 5.2 of the 2.0 design.
 
 async def test_switching_on_an_overlap_is_refused(setup):
     system = await _period_2(setup, on=True)

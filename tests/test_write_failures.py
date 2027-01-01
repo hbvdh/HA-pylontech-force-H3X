@@ -133,14 +133,14 @@ class NumberWriteTests(unittest.TestCase):
             asyncio.run(entity.async_set_native_value(-3000))
         self.assertEqual(entity.coordinator.data["meter_export_power_max"], -5000)
 
-    def test_confirmed_write_updates_state(self):
-        entity = self._entity("charge_discharge_power", {}, True)
+    def test_confirmed_write_leaves_publishing_to_the_coordinator(self):
+        entity = self._entity("charge_discharge_power", {"charge_discharge_power": 0}, True)
         asyncio.run(entity.async_set_native_value(-50))
         entity.coordinator.async_write_register.assert_awaited_once_with(
             address=40901, value=-500, slave=2
         )
-        self.assertEqual(entity.coordinator.data["charge_discharge_power"], -500)
-        self.assertEqual(entity.state_writes, 1)
+        # That the new value is shown is tested in tests_ha.
+        self.assertEqual(entity.coordinator.data, {"charge_discharge_power": 0})
 
 
 class SwitchWriteTests(unittest.TestCase):
@@ -168,13 +168,13 @@ class SwitchWriteTests(unittest.TestCase):
             asyncio.run(entity.async_turn_off())
         self.assertEqual(entity.coordinator.data["heat_pump"], 1)
 
-    def test_confirmed_turn_on_and_off_update_state(self):
+    def test_confirmed_turn_on_and_off_leave_publishing_to_the_coordinator(self):
         entity = self._entity({"heat_pump": 0}, True)
-        asyncio.run(entity.async_turn_on())
-        self.assertEqual(entity.coordinator.data["heat_pump"], 1)
-        asyncio.run(entity.async_turn_off())
-        self.assertEqual(entity.coordinator.data["heat_pump"], 0)
-        self.assertEqual(entity.state_writes, 2)
+        for action, value in ((entity.async_turn_on, 1), (entity.async_turn_off, 0)):
+            asyncio.run(action())
+            entity.coordinator.async_write_register.assert_awaited_with(
+                address=40848, value=value, slave=2)
+            self.assertEqual(entity.coordinator.data, {"heat_pump": 0})
 
 
 class SelectWriteTests(unittest.TestCase):

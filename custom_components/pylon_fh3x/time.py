@@ -79,4 +79,3 @@ class ScheduleTime(CoordinatorEntity, TimeEntity):
         )
         if error:
             raise HomeAssistantError(error)
-        self.coordinator.async_update_listeners()

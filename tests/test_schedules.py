@@ -160,7 +160,7 @@ class WriteScheduleTests(unittest.TestCase):
             self.assertIsNone(self.write(4, field, value), field)
             self.assertEqual(self.registers, {**before, address: raw})
         self.assertEqual(self.coordinator.data["period_4_start"], "22:30")
-        self.assertEqual(self.coordinator._slow_values["period_4_power"], 50.0)
+        self.assertEqual(self.coordinator.data["period_4_power"], 50.0)
 
     def test_weekday_changes_one_bit_of_the_fresh_register(self):
         self.registers[40931] = MONDAY   # changed in the app, not in our cache

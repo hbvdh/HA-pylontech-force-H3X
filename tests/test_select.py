@@ -139,7 +139,8 @@ class EmsModeSelectTests(unittest.TestCase):
         entity.coordinator.async_write_register.assert_awaited_once_with(
             address=40907, value=4, slave=2
         )
-        self.assertEqual(entity.coordinator.data["ems_mode"], "4")
+        # The coordinator publishes the new value (tested in tests_ha).
+        self.assertEqual(entity.coordinator.data["ems_mode"], "6")
 
 
 if __name__ == "__main__":

@@ -12,8 +12,8 @@ python -m pytest tests_ha
 * `test_baseline.py`: what 1.x does today, compared with `fixtures/`: the order
   of the Modbus requests, every entity (ID, unit, classes, attributes, value),
   the published values with their types, a cancelled write and a restart.
-* `test_known_faults.py`: the known faults C01-C06. They are marked as expected
-  failures; the run fails once a fault is repaired, until its marker is removed.
+* `test_writes_and_faults.py`: writes in every order with a running poll,
+  unloading in every phase of a write, schedules, and the faults C01-C06.
 * `conftest.py`: the simulated H3X. For the integration, time stands still until
   a test calls `clock.advance()`.
 
