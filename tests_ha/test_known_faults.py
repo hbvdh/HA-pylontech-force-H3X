@@ -9,7 +9,7 @@ import asyncio
 from homeassistant.exceptions import HomeAssistantError
 import pytest
 
-from conftest import NETWORK, Device
+from conftest import NETWORK, Device, coordinator_module
 from custom_components.pylon_fh3x.diagnostics import async_get_config_entry_diagnostics
 
 DAY = 0x7F
@@ -83,7 +83,6 @@ async def test_c03a_no_write_to_another_device(setup, clock):
     assert other.writes == []
 
 
-@fault("C04: a running write opens the connection again after unload")
 async def test_c04_write_during_unload(setup):
     system = await setup()
     await system.poll()
@@ -97,7 +96,6 @@ async def test_c04_write_during_unload(setup):
     assert NETWORK.open_connections == 0
 
 
-@fault("C04: a running poll opens the connection again after unload")
 async def test_c04_poll_during_unload(setup):
     system = await setup()
     await system.poll()
@@ -127,6 +125,102 @@ async def test_c05_block_states(setup, clock):
     ) for address in ("30148", "40937")}
     assert states["30148"] == "paused (no answer)"
     assert not states["40937"].startswith("paused")
+
+
+@pytest.mark.parametrize("phase", ["write", "read back", "after a lost answer"])
+@pytest.mark.parametrize("bits", [16, 32])
+async def test_c04_reload_in_each_phase_of_a_write(setup, phase, bits):
+    """The write is finished first and there are never two connections."""
+    system = await setup()
+    await system.poll()
+    address = 40901 if bits == 16 else 40401
+    reached, answers = asyncio.Event(), []
+
+    def hook(request):
+        kind, _, requested, _ = request
+        if requested != address or kind not in ("read", "write"):
+            return None
+        answers.append(kind)
+        if phase == "after a lost answer" and answers == ["write"]:
+            system.device.timeout = {address}
+            return None
+        system.device.timeout = set()
+        if answers[-1] == ("write" if phase == "write" else "read"):
+            reached.set()
+            return asyncio.sleep(0.05)   # still busy while the reload starts
+        return None
+
+    system.device.hook = hook
+    coordinator = system.coordinator
+    write = (coordinator.async_write_register if bits == 16
+             else coordinator.async_write_register_32bit)
+    task = asyncio.ensure_future(write(address, 500))
+    await reached.wait()
+    assert await system.hass.config_entries.async_reload(system.entry.entry_id)
+    # A lost answer means the simulated H3X did not take over the value.
+    assert await task is (phase != "after a lost answer")
+    await system.hass.async_block_till_done()
+    assert NETWORK.most_open == 1
+    assert NETWORK.open_connections == 1
+    assert not NETWORK.clients[0].connected
+    await system.unload()
+    assert NETWORK.open_connections == 0
+
+
+async def test_c04_write_that_hangs_does_not_hold_up_the_unload(
+    setup, monkeypatch, caplog
+):
+    system = await setup()
+    await system.poll()
+    monkeypatch.setattr(coordinator_module, "WRITE_FINISH_TIMEOUT_S", 0.05)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    def hook(request):
+        if request[0] == "write":
+            started.set()
+            return release.wait()
+        return None
+
+    system.device.hook = hook
+    task = asyncio.ensure_future(system.coordinator.async_write_register(40901, 500))
+    await started.wait()
+    await system.unload()
+    assert "did not finish within" in caplog.text
+    release.set()
+    assert await task is False
+    assert NETWORK.open_connections == 0
+
+
+async def test_c04_nothing_is_sent_after_unload(setup):
+    system = await setup()
+    coordinator = system.coordinator
+    await system.unload()
+    system.device.log.clear()
+    assert await coordinator.async_write_register(40901, 500) is False
+    assert await coordinator.async_write_register_32bit(40401, 500) is False
+    assert "being reloaded" in await coordinator.async_write_schedule(1, "enabled", True)
+    assert await coordinator.safe_read(40901, 26, 2) is None
+    assert system.device.log == []
+
+
+async def test_c04_unload_during_a_poll_is_quiet(setup, caplog):
+    system = await setup()
+    await system.poll()
+    started = asyncio.Event()
+
+    def hook(request):
+        if request[2] == 30156:
+            started.set()
+            return asyncio.sleep(0.02)
+        return None
+
+    system.device.hook = hook
+    task = asyncio.ensure_future(system.start_poll())
+    await started.wait()
+    caplog.clear()
+    await system.unload()
+    await task
+    assert [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == []
 
 
 async def _period_2(setup, on):

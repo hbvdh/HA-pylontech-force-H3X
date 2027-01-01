@@ -168,6 +168,8 @@ READ_CLOCK = 3600              # 40932/4   inverter clock (local time)
 # always logged at WARNING.
 
 OPTIONAL_MAX_FAILURES = 3
+# Unload or reload: how long a write that is already running may still take.
+WRITE_FINISH_TIMEOUT_S = 10
 # Pause after an unanswered optional read before the next single attempt.
 OPTIONAL_PAUSE_S = 3600
 
@@ -656,6 +658,10 @@ class PylontechCoordinator(DataUpdateCoordinator):
         # Writes run in their own task so a cancelled caller cannot break off
         # a Modbus transaction halfway (see _run_write).
         self._write_tasks: set[asyncio.Task] = set()
+        # Unloading: no new writes or reads. Closed: never connect again, the
+        # dongle accepts one client and a reload needs that place.
+        self._closing = False
+        self._closed = False
         # One schedule change at a time: each one reads all schedules first.
         self._schedule_lock = asyncio.Lock()
         self._last_modbus_slave = None
@@ -703,12 +709,43 @@ class PylontechCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
 
+    async def async_close(self) -> None:
+        """Unload: let running writes finish, then close for good.
+
+        New writes and reads are refused from here on. A running poll stops
+        before its next request.
+        """
+        self._closing = True
+        await self.async_shutdown()  # no new polls, also not after a write
+        if self._write_tasks:
+            _, unfinished = await asyncio.wait(
+                set(self._write_tasks), timeout=WRITE_FINISH_TIMEOUT_S
+            )
+            if unfinished:
+                _LOGGER.warning(
+                    "%s write(s) to the H3X did not finish within %s s while "
+                    "unloading; their result is unknown",
+                    len(unfinished), WRITE_FINISH_TIMEOUT_S,
+                )
+        self.close_client()
+
+    async def _connect(self) -> bool:
+        """Open the connection, unless the integration was unloaded."""
+        if self._closed:
+            return False
+        connected = await self.client.connect()
+        if self._closed:  # unloaded while connecting
+            self.client.close()
+            return False
+        return connected
+
     def close_client(self) -> None:
         """Close the Modbus connection for good (unload or failed setup).
 
         Always called, also when not connected: that stops anything pymodbus
         may still have pending, so the dongle's single client slot is freed.
         """
+        self._closing = self._closed = True
         try:
             self.client.close()
         except Exception as err:  # closing must never break unload
@@ -940,6 +977,11 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
     def write_failure_message(self, default: str) -> str:
         """Error text for a failed write: say so when it was never sent."""
+        if self._closing:
+            return (
+                "The H3X integration is being reloaded. The change may not have "
+                "been applied; check the value and try again."
+            )
         if not self.identity_guard.writes_blocked:
             return default
         return (
@@ -979,7 +1021,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         values are dropped. Failures never count towards the bad-poll backoff.
         """
         address, count, slave = block
-        if not self._optional_due(block):
+        if self._closing or not self._optional_due(block):
             return None
 
         self._optional_reads_this_poll += 1
@@ -993,7 +1035,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         async with self._modbus_lock:
             try:
                 if not self.client.connected:
-                    if not await self.client.connect():
+                    if not await self._connect():
                         raise ConnectionError("Unable to connect to H3X")
                     self._last_modbus_slave = None
                 await self._pace_modbus(slave)
@@ -1016,6 +1058,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 if _task_cancelled():
                     # Shutdown or reload: no failure, no pause, stop at once.
                     raise asyncio.CancelledError from err
+                if self._closing:
+                    return None
                 error = f"{type(err).__name__}: {err}"
                 no_answer = True
         duration = time.monotonic() - started
@@ -1422,9 +1466,11 @@ class PylontechCoordinator(DataUpdateCoordinator):
             return None
         async with self._modbus_lock:
             for attempt in range(2):
+                if self._closing:
+                    return None
                 try:
                     if not self.client.connected:
-                        if not await self.client.connect():
+                        if not await self._connect():
                             raise ConnectionError("Unable to connect to H3X")
                         self._last_modbus_slave = None
 
@@ -1468,6 +1514,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         raise asyncio.CancelledError from err
                     error = f"{type(err).__name__}: {err}"
 
+                if self._closing:
+                    return None
                 if attempt == 0:
                     _LOGGER.warning(
                         "Modbus read failed at %s (Slave %s): %s. "
@@ -1505,10 +1553,14 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         "confirm it under Settings > System > Repairs."
                     )
             data = await self._async_poll_once()
+            if self._closing:
+                return self.data or {}
             self._add_period_energy(data)
         except IdentityMismatch:
             raise
         except UpdateFailed:
+            if self._closing:  # broken off on purpose: not a failure
+                return self.data or {}
             self._register_poll_result(bad=True)
             raise
         finally:
@@ -1916,7 +1968,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._last_modbus_slave = None
         await asyncio.sleep(0.2)
         try:
-            if not await self.client.connect():
+            if not await self._connect():
                 raise ConnectionError("Unable to reconnect for write verification")
             await self._pace_modbus(slave)
             response = await _modbus_read(
@@ -1983,10 +2035,14 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
     async def async_write_register(self, address: int, value: int, slave: int = 2) -> bool:
         """Write a signed or unsigned 16-bit value to a Modbus register."""
+        if self._closing:
+            return False
         return await self._run_write(self._write_register(address, value, slave))
 
     async def async_write_register_32bit(self, address: int, value: int, slave: int = 2) -> bool:
         """Write a 32-bit signed value as two consecutive registers."""
+        if self._closing:
+            return False
         return await self._run_write(self._write_register_32bit(address, value, slave))
 
     async def async_write_schedule(self, number: int, field: str, value) -> str | None:
@@ -1996,6 +2052,8 @@ class PylontechCoordinator(DataUpdateCoordinator):
         the user. The change is refused when it would make two schedules that
         are switched on overlap.
         """
+        if self._closing:
+            return self.write_failure_message("Not sent.")
         return await self._run_write(self._write_schedule(number, field, value))
 
     async def _write_schedule(self, number: int, field: str, value) -> str | None:
@@ -2074,7 +2132,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 if self._write_refused(address):
                     return False
                 if not self.client.connected:
-                    if not await self.client.connect():
+                    if not await self._connect():
                         raise ConnectionError("Unable to connect to H3X")
                     self._last_modbus_slave = None
 
@@ -2156,7 +2214,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 if self._write_refused(address):
                     return False
                 if not self.client.connected:
-                    if not await self.client.connect():
+                    if not await self._connect():
                         raise ConnectionError("Unable to connect to H3X")
                     self._last_modbus_slave = None
 

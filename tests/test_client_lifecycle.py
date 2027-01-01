@@ -41,6 +41,9 @@ class CoordinatorStub:
     def __init__(self, *args, **kwargs):
         self.data = {}
 
+    async def async_shutdown(self):
+        pass
+
 
 def load():
     modules = {name: ModuleType(name) for name in (
