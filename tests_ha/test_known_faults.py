@@ -111,7 +111,6 @@ async def test_c04_poll_during_unload(setup):
     assert NETWORK.open_connections == 0
 
 
-@fault("C05: diagnostics mixes up 'active' and 'paused'")
 async def test_c05_block_states(setup, clock):
     system = await setup()
     await system.poll(12)

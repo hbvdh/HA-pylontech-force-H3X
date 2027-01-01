@@ -673,6 +673,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self.device_identity: dict = {}
         self._optional_failures: dict[int, int] = {}
         self._optional_disabled: set[int] = set()
+        self._optional_paused: set[int] = set()  # no answer last time
         self._optional_next_read: dict[int, float] = {}
         self._slow_values: dict = {}
         self._optional_keys: dict[int, set] = {}  # value keys per block
@@ -925,6 +926,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
         self._optional_keys.clear()
         self._optional_failures.clear()
         self._optional_disabled.clear()
+        self._optional_paused.clear()
         self._optional_next_read.clear()
         self._bms_cell_count = None
         self._bms_module_count = None
@@ -1025,6 +1027,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                 error = f"decode error: {err}"
             else:
                 self._optional_failures[address] = 0
+                self._optional_paused.discard(address)
                 self._optional_keys[address] = set(values)
                 _LOGGER.debug(
                     "Optional read %s/%s (Slave %s): OK in %.2f s",
@@ -1034,7 +1037,9 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
         failures = self._optional_failures.get(address, 0) + 1
         self._optional_failures[address] = failures
+        self._optional_paused.discard(address)
         if no_answer:
+            self._optional_paused.add(address)
             self._optional_failures[address] = 0
             self._optional_next_read[address] = started + max(
                 OPTIONAL_PAUSE_S, self._interval(block)

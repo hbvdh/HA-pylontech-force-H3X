@@ -63,14 +63,17 @@ def _optional_blocks(coordinator: Any) -> dict[str, dict[str, Any]]:
     now = time.monotonic()
     failures = getattr(coordinator, "_optional_failures", {})
     disabled = getattr(coordinator, "_optional_disabled", set())
+    paused = getattr(coordinator, "_optional_paused", set())
     next_read = getattr(coordinator, "_optional_next_read", {})
     blocks = {}
     for address in sorted(set(failures) | set(disabled) | set(next_read)):
         due = next_read.get(address)
         if address in disabled:
             state = "switched off (not supported by this firmware)"
-        elif failures.get(address):
+        elif address in paused:
             state = "paused (no answer)"
+        elif failures.get(address):
+            state = "refused, will be tried again"
         else:
             state = "active"
         blocks[f"{address} (0x{address:04X})"] = {

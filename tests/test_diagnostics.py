@@ -122,7 +122,8 @@ class DiagnosticsTests(unittest.TestCase):
             last_update_success=True,
             _bad_polls=0,
             use_single_block_read=False,
-            _optional_failures={30600: 0, 0x1500: 1},
+            _optional_failures={30600: 0, 0x1500: 0, 40937: 1},
+            _optional_paused={0x1500},
             _optional_disabled={40932},
             _optional_next_read={30600: time.monotonic() + 120, 0x1500: time.monotonic() + 3000},
             battery_details=True,
@@ -174,7 +175,9 @@ class DiagnosticsTests(unittest.TestCase):
         blocks = self._run(hass, entry)["optional_blocks"]
         self.assertEqual(blocks["30600 (0x7788)"]["state"], "active")
         self.assertEqual(blocks["5376 (0x1500)"]["state"], "paused (no answer)")
-        self.assertEqual(blocks["5376 (0x1500)"]["failures_in_a_row"], 1)
+        self.assertEqual(
+            blocks["40937 (0x9FE9)"]["state"], "refused, will be tried again")
+        self.assertEqual(blocks["40937 (0x9FE9)"]["failures_in_a_row"], 1)
         self.assertEqual(
             blocks["40932 (0x9FE4)"]["state"],
             "switched off (not supported by this firmware)",
