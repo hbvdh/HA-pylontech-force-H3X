@@ -1,0 +1,175 @@
+"""Known faults C01-C06 in 1.x.
+
+Each test describes the right behaviour and is expected to fail for now.
+`strict` makes the suite fail as soon as a fault is repaired, so the marker
+has to be removed together with the repair.
+"""
+import asyncio
+
+from homeassistant.exceptions import HomeAssistantError
+import pytest
+
+from conftest import NETWORK, Device
+from custom_components.pylon_fh3x.diagnostics import async_get_config_entry_diagnostics
+
+DAY = 0x7F
+PERIOD_1_ON = [1, 8 << 8, 11 << 8, 0, 500, DAY]
+PERIOD_2_OFF = [0, 8 << 8, 11 << 8, 0, 500, DAY]
+
+
+def fault(name):
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=name)
+
+
+@fault("C01: a poll that was already running shows the old value again")
+@pytest.mark.parametrize(("key", "service", "data", "during", "shown"), [
+    ("charge_discharge_power", "set_value", {"value": 50}, 40901, "50.0"),
+    ("ems_mode", "select_option", {"option": "User mode"}, 40901, "User mode"),
+    ("heat_pump", "turn_on", {}, 40848, "on"),
+    ("meter_export_power_max", "set_value", {"value": -3000}, 40400, "-3000.0"),
+    ("period_4", "turn_on", {}, 40848, "on"),
+])
+async def test_c01_written_value_stays(setup, key, service, data, during, shown):
+    system = await setup()
+    await system.poll(12)
+    if key == "ems_mode" and system.state(key) == shown:
+        data, shown = {"option": "Self-Consumption"}, "Self-Consumption"
+    states, tasks = system.record(key), []
+
+    def hook(request):
+        if request[0] == "read" and request[2] == during and not tasks:
+            tasks.append(system.call(key, service, **data))
+
+    system.device.hook = hook
+    await system.poll()
+    await tasks[0]
+    await system.hass.async_block_till_done()
+    system.device.hook = None
+    await system.poll()
+    assert [float(s) if s[-1].isdigit() else s for s in states] == [
+        float(shown) if shown[-1].isdigit() else shown]
+
+
+@fault("C02: one bad reading of a slow counter confirms itself")
+async def test_c02_one_bad_reading_is_no_reset(setup, clock):
+    system = await setup({"battery_details": True})
+    await system.poll(12)
+    key = "bms_charge_energy_today"
+    assert system.state(key) == "8.0"
+    states = system.record(key)
+    system.device.put(1, 0x1100 + 40, [0])
+    clock.advance(301)
+    await system.poll()
+    system.device.put(1, 0x1100 + 40, [8000])
+    await system.poll(3)
+    assert "0.0" not in states
+
+
+@fault("C03a: the serial number check is passed before waiting for the lock")
+async def test_c03a_no_write_to_another_device(setup, clock):
+    system = await setup()
+    await system.poll(12)
+    other = NETWORK.device = Device(serial="SERIAL-BBB2")
+    tasks = []
+
+    def hook(request):
+        if request[2] == 30010 and not tasks:
+            tasks.append(asyncio.ensure_future(
+                system.coordinator.async_write_register(40901, 500)))
+
+    other.hook = hook
+    clock.advance(3601)
+    await system.poll()
+    await tasks[0]
+    assert other.writes == []
+
+
+@fault("C04: a running write opens the connection again after unload")
+async def test_c04_write_during_unload(setup):
+    system = await setup()
+    await system.poll()
+    started = asyncio.Event()
+    system.device.hook = lambda request: (
+        started.set() if request[0] == "write" else None)
+    task = asyncio.ensure_future(system.coordinator.async_write_register(40901, 500))
+    await started.wait()
+    await system.unload()
+    await task
+    assert NETWORK.open_connections == 0
+
+
+@fault("C04: a running poll opens the connection again after unload")
+async def test_c04_poll_during_unload(setup):
+    system = await setup()
+    await system.poll()
+    started = asyncio.Event()
+    system.device.hook = lambda request: (
+        started.set() if request[2] == 30156 else None)
+    task = asyncio.ensure_future(system.start_poll())
+    await started.wait()
+    await system.unload()
+    await asyncio.gather(task, return_exceptions=True)
+    assert NETWORK.open_connections == 0
+
+
+@fault("C05: diagnostics mixes up 'active' and 'paused'")
+async def test_c05_block_states(setup, clock):
+    system = await setup()
+    await system.poll(12)
+    system.device.timeout = {30148}
+    clock.advance(301)
+    await system.poll()
+    system.device.timeout = set()
+    system.device.refuse = {40937}
+    await system.poll()
+    blocks = (await async_get_config_entry_diagnostics(
+        system.hass, system.entry))["optional_blocks"]
+    states = {address: next(
+        block["state"] for name, block in blocks.items() if name.startswith(address)
+    ) for address in ("30148", "40937")}
+    assert states["30148"] == "paused (no answer)"
+    assert not states["40937"].startswith("paused")
+
+
+async def _period_2(setup, on):
+    system = await setup()
+    await system.poll(12)
+    system.device.put(2, 40908, PERIOD_1_ON + PERIOD_2_OFF[:0]
+                      + ([0] if on else [1]) + PERIOD_2_OFF[1:])
+    await system.poll()
+    return system
+
+
+@fault("C06: after a timeout a schedule is switched on without the check")
+async def test_c06_timeout_refuses_switching_on(setup):
+    system = await _period_2(setup, on=True)
+    system.device.timeout = {40908}
+    try:
+        await system.call("period_2", "turn_on")
+    except HomeAssistantError:
+        pass
+    assert system.device.writes == []
+
+
+# The rest of the schedule table is right already and has to stay that way.
+
+async def test_switching_on_an_overlap_is_refused(setup):
+    system = await _period_2(setup, on=True)
+    with pytest.raises(HomeAssistantError, match="overlap with period 1"):
+        await system.call("period_2", "turn_on")
+    assert system.device.writes == []
+
+
+async def test_switching_on_when_the_block_is_refused_is_allowed(setup):
+    system = await _period_2(setup, on=True)
+    system.device.refuse = {40908}
+    await system.call("period_2", "turn_on")
+    assert (40914, 1) in system.device.writes
+
+
+@pytest.mark.parametrize("failure", ["timeout", "refuse"])
+async def test_switching_off_always_works(setup, failure):
+    system = await _period_2(setup, on=False)
+    setattr(system.device, failure, {40908})
+    await system.call("period_2", "turn_off")
+    assert system.device.writes == [(40914, 0)]
