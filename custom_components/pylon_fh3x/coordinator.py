@@ -610,6 +610,19 @@ def _task_cancelled() -> bool:
     return task is not None and task.cancelling() > 0
 
 
+def _is_refusal(response) -> bool:
+    """True when the H3X answered that it does not know these registers.
+
+    Modbus exception codes 1-3: illegal function, address or value. Others,
+    such as busy (6), say nothing about what the firmware supports.
+    """
+    return (
+        response is not None
+        and response.isError()
+        and getattr(response, "exception_code", None) in (None, 1, 2, 3)
+    )
+
+
 async def _modbus_read(client, address, count, target_id):
     
     try:
@@ -1461,13 +1474,23 @@ class PylontechCoordinator(DataUpdateCoordinator):
     
     async def safe_read(self, address, count, slave):
         """Read Modbus registers, retrying once after a failed response."""
+        registers, _ = await self._read_registers(address, count, slave)
+        return registers
+
+    async def _read_registers(self, address, count, slave):
+        """Like safe_read, but returns (registers, refused).
+
+        `refused` is True when the H3X did answer, but does not know these
+        registers, as opposed to no (usable) answer at all.
+        """
         if self._in_poll and self._failed_reads_this_poll >= POLL_MAX_FAILED_READS:
             # The dongle is not answering; do not keep reconnecting this poll.
-            return None
+            return None, False
         async with self._modbus_lock:
             for attempt in range(2):
                 if self._closing:
-                    return None
+                    return None, False
+                refused = False
                 try:
                     if not self.client.connected:
                         if not await self._connect():
@@ -1497,11 +1520,12 @@ class PylontechCoordinator(DataUpdateCoordinator):
                                     "Modbus retry successful at %s (Slave %s)",
                                     address, slave,
                                 )
-                            return registers
+                            return registers, False
 
                         error = "Malformed register response"
                     else:
                         error = f"Modbus error response: {res}"
+                        refused = _is_refusal(res)
 
                 except (OSError, TimeoutError, ModbusException) as err:
                     if _task_cancelled():
@@ -1515,7 +1539,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
                     error = f"{type(err).__name__}: {err}"
 
                 if self._closing:
-                    return None
+                    return None, False
                 if attempt == 0:
                     _LOGGER.warning(
                         "Modbus read failed at %s (Slave %s): %s. "
@@ -1533,7 +1557,7 @@ class PylontechCoordinator(DataUpdateCoordinator):
 
             if self._in_poll:
                 self._failed_reads_this_poll += 1
-            return None
+            return None, refused
 
 
     async def _async_update_data(self):
@@ -2064,9 +2088,9 @@ class PylontechCoordinator(DataUpdateCoordinator):
         async with self._schedule_lock:
             # Never decide on cached values: the app may have changed them, and
             # a weekday is one bit in a register shared by all seven days.
-            regs = None
+            regs, unsupported = None, True
             if SCHEDULE_BLOCK[0] not in self._optional_disabled:
-                regs = await self.safe_read(*SCHEDULE_FULL_BLOCK)
+                regs, unsupported = await self._read_registers(*SCHEDULE_FULL_BLOCK)
             index = address - SCHEDULE_FULL_BLOCK[0]
             if regs is None:
                 if field != "enabled":
@@ -2074,12 +2098,21 @@ class PylontechCoordinator(DataUpdateCoordinator):
                         f"Not sent: the current content of the schedules could "
                         f"not be read (period {number}). Try again in a moment."
                     )
-                # Switching a schedule on or off worked before its content
-                # could be read, so it keeps working without the check.
-                _LOGGER.warning(
-                    "Schedules could not be read; switching period %s without "
-                    "checking for overlap", number,
-                )
+                if value and not unsupported:
+                    return (
+                        f"Not sent: the schedules could not be read, so period {number} "
+                        "could not be checked for overlap with the other "
+                        "schedules. Try again in a moment."
+                    )
+                # Switching off is always safe. On firmware that does not know
+                # these registers, switching on worked before the check
+                # existed, so it keeps working without it.
+                if value:
+                    _LOGGER.warning(
+                        "This firmware does not show the content of the "
+                        "schedules; switching period %s on without checking "
+                        "for overlap", number,
+                    )
                 raw = encode_field(field, value, 0)
             else:
                 raw = encode_field(field, value, regs[index])

@@ -105,7 +105,7 @@ Every change is written to the H3X at once. To change several fields, switch the
 ### Schedules that are on must not overlap
 Home Assistant reads all four schedules from the H3X before each change, and refuses a change that would make two schedules that are switched on overlap. The error names the other schedule. A schedule that is off can have any content; it is checked when you switch it on.
 
-A period may start at the minute another one ends, for example 07:00-11:00 and 11:00-17:00. The check does not apply to changes made in the app. If the schedules cannot be read, the on/off switches still work without the check, and a warning is logged.
+A period may start at the minute another one ends, for example 07:00-11:00 and 11:00-17:00. The check does not apply to changes made in the app. If the schedules cannot be read at that moment, switching on is refused; try again. Switching off always works. Older firmware that does not show the content of the schedules has no check: there the on/off switches keep working, with a warning in the log.
 
 ---
 

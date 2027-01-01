@@ -232,14 +232,29 @@ async def _period_2(setup, on):
     return system
 
 
-@fault("C06: after a timeout a schedule is switched on without the check")
 async def test_c06_timeout_refuses_switching_on(setup):
     system = await _period_2(setup, on=True)
     system.device.timeout = {40908}
-    try:
+    with pytest.raises(HomeAssistantError, match="could not be read"):
         await system.call("period_2", "turn_on")
-    except HomeAssistantError:
-        pass
+    assert system.device.writes == []
+
+
+async def test_c06_busy_is_not_the_same_as_not_supported(setup):
+    system = await _period_2(setup, on=True)
+    system.device.refuse = {40908}
+    system.device.refuse_code = 6
+    with pytest.raises(HomeAssistantError, match="could not be read"):
+        await system.call("period_2", "turn_on")
+    assert system.device.writes == []
+
+
+@pytest.mark.parametrize("failure", ["timeout", "refuse"])
+async def test_changing_the_content_needs_a_reading(setup, failure):
+    system = await _period_2(setup, on=True)
+    setattr(system.device, failure, {40908})
+    error = await system.coordinator.async_write_schedule(2, "power", 40)
+    assert "could not be read" in error
     assert system.device.writes == []
 
 
